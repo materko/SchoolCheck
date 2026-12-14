@@ -5,3 +5,5 @@ tests/
 examples/
 **/__pycache__
 *.md
+.claude/
+.venv/

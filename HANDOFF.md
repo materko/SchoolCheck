@@ -62,3 +62,17 @@ Politika session zakázala zápis do `.env*` a `.mcp.json`. Obsah týchto súbor
 - Časovač testu a štatistika chýb (napríklad ktoré násobky robia problém).
 - Service worker pre offline režim.
 - Prechod na `mcp` v2 (`MCPServer`).
+
+## 8. Verzia 2 (2026-12-14, Claude Code)
+
+| Rozhodnutie | Dôvod |
+|---|---|
+| Viac žiakov; tablet sa spáruje 6-miestnym kódom (15 min, jednorazový) a dostane vlastný token | Tablet bez hesla; admin tablet odpojí; DB drží iba hash tokenu |
+| Admin cez Authelia: Traefik router `schoolcheck-admin` pre `/admin` a `/api/admin`, aplikácia verí `Remote-User` | Prihlásenie rieši existujúce SSO; kontajner nepublikuje port |
+| `MCP_TOKEN` (Bearer) pre `/mcp`, `APP_TOKEN` zrušený | Claude Code sa pripojí cez `type: http` bez Authelia |
+| Stav úlohy `assigned → submitted → returned/approved`, každé odovzdanie je pokus | Kontrola cez AI (`review_test`) aj admin; žiak opraví vrátenú úlohu |
+| Kľúč ide do tabletu až pri `approved` | Žiak pri prepracovaní neodpíše kľúč |
+| Obrázky: `![popis](meno)`, kreslenie na obrázok `[[popis \| meno]]`, veľká plocha aj s klávesnicou | Generický obsah; server obrázky uloží pri vytvorení (URL iba na verejné IP) |
+| Ťahy prsta sa ukladajú s pokusom | Vrátená úloha sa v tablete predvyplní aj s kresbou |
+
+Stav: smoke test a UI test (tablet 768×1024, admin 1280×900) v headless Chromium prešli. Docker image nie je zostavený a na skutočnom tablete aplikácia ešte nebežala.

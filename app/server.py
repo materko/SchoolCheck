@@ -1,20 +1,21 @@
 """
-- This server gives the tablet web app and an MCP endpoint on one port.
-- Claude uses the MCP endpoint (/mcp) to create tests and to read the answers.
-- The tablet uses the REST endpoints (/api/...) to show tests and to send answers.
-- SQLite in DATA_DIR keeps tests, answers and drawings.
-- APP_TOKEN protects /mcp and the parent view.
-- The server does not start when APP_TOKEN is empty.
+- This server gives the tablet app, the admin app and an MCP endpoint on one port.
+- Claude uses /mcp with the header 'Authorization: Bearer MCP_TOKEN' to create tests and to review them.
+- A paired tablet uses /api/device/... with its own tablet token.
+- The admin uses /admin and /api/admin/...; the reverse proxy (Authelia) sets the header Remote-User.
+- The server does not start when MCP_TOKEN is empty.
 """
 from __future__ import annotations
 
 import base64
 import binascii
-import json
+import hmac
+import images
+import logging
+import math
 import os
-import sqlite3
 import time
-from contextlib import closing
+from collections import deque
 from pathlib import Path
 
 import uvicorn
@@ -23,211 +24,369 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
 import markup
+import store
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
-APP_TOKEN = os.environ.get("APP_TOKEN", "").strip()
+MCP_TOKEN = os.environ.get("MCP_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8080"))
-MAX_IMAGE_BYTES = 3 * 1024 * 1024
+ADMIN_HEADER = os.environ.get("ADMIN_USER_HEADER", "Remote-User")
+ADMIN_USERS = {u.strip().lower() for u in os.environ.get("ADMIN_USERS", "").split(",") if u.strip()}
+DEV_ADMIN_USER = os.environ.get("DEV_ADMIN_USER", "").strip()
+MAX_PNG_BYTES = 3 * 1024 * 1024
+MAX_BODY_BYTES = 40 * 1024 * 1024
+STATIC_FILES = {"common.js": "text/javascript", "common.css": "text/css", "icon.svg": "image/svg+xml",
+                "manifest.webmanifest": "application/manifest+json"}
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DATA_DIR / "ulohy.db"
+log = logging.getLogger("schoolcheck")
+_pair_failures: deque[float] = deque()
 
-
-# ---------------------------------------------------------------- database
-
-def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
-
-def init_db() -> None:
-    with closing(db()) as conn, conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS tests (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                title TEXT NOT NULL,
-                content TEXT NOT NULL,
-                show_results INTEGER NOT NULL DEFAULT 1,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS submissions (
-                test_id INTEGER PRIMARY KEY REFERENCES tests(id) ON DELETE CASCADE,
-                created_at REAL NOT NULL,
-                answers TEXT NOT NULL,
-                grading TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS drawings (
-                test_id INTEGER NOT NULL REFERENCES submissions(test_id) ON DELETE CASCADE,
-                field_id TEXT NOT NULL,
-                png BLOB NOT NULL,
-                PRIMARY KEY (test_id, field_id)
-            );
-            """
-        )
+STATUS_SK = {"assigned": "čaká na vypracovanie", "submitted": "odovzdané, čaká na kontrolu",
+             "returned": "vrátené na prepracovanie", "approved": "schválené"}
+FIELD_SK = {"correct": "správne", "wrong": "nesprávne", "manual": "na kontrolu", "empty": "nevyplnené"}
 
 
-def get_test_row(conn: sqlite3.Connection, test_id: int) -> sqlite3.Row | None:
-    return conn.execute("SELECT * FROM tests WHERE id = ?", (test_id,)).fetchone()
+def fmt_time(ts: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
 
-def get_submission(conn: sqlite3.Connection, test_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM submissions WHERE test_id = ?", (test_id,)).fetchone()
-    if not row:
-        return None
-    return {
-        "created_at": row["created_at"],
-        "answers": json.loads(row["answers"]),
-        "grading": json.loads(row["grading"]),
-    }
-
-
-def fmt_time(ts: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
-
-
-def summary_text(g: dict) -> str:
-    wrong = sum(1 for s in g["fields"].values() if s == "wrong")
-    return (f"správne {g['correct']}, nesprávne {wrong}, "
-            f"na kontrolu {g['manual']}, nevyplnené {g['empty']}")
+def summary_text(fields: dict) -> str:
+    c = markup.counts(fields)
+    return (f"správne {c['correct']}, nesprávne {c['wrong']}, "
+            f"na kontrolu {c['manual']}, nevyplnené {c['empty']}")
 
 
 # ---------------------------------------------------------------- MCP
 
 mcp = FastMCP(
-    name="skolske-ulohy",
+    name="schoolcheck",
     instructions=(
-        "Server pre školské úlohy na tablete. create_test pošle úlohu do tabletu. "
-        "get_results vráti odpovede dieťaťa vrátane obrázkov odpovedí písaných prstom.\n\n"
+        "SchoolCheck: úlohy pre žiakov na tablete. list_students ukáže žiakov. "
+        "create_test pošle úlohu žiakovi do tabletu. get_results vráti odpovede vrátane obrázkov "
+        "písaných prstom. review_test úlohu schváli (approved) alebo vráti na prepracovanie (returned).\n\n"
         + markup.FORMAT_HELP
     ),
     host="0.0.0.0",
     port=PORT,
     stateless_http=True,
     json_response=True,
+    max_request_body_size=MAX_BODY_BYTES,
 )
 
 
-CREATE_TEST_DESCRIPTION = (
-    "Vytvorí nový test. Test sa hneď zobrazí v tablete.\n"
-    "title: názov testu, napríklad 'Násobilka 3 a 4'.\n"
-    "content: text úlohy vo formáte nižšie.\n"
-    "show_results: True = dieťa po odovzdaní vidí, čo má správne.\n\n"
-    + markup.FORMAT_HELP
-)
-
-
-@mcp.tool(description=CREATE_TEST_DESCRIPTION)
-def create_test(title: str, content: str, show_results: bool = True) -> str:
-    lines, key = markup.parse(content)
-    if not key:
-        return "Chyba: text neobsahuje žiadne políčko ([..], {..} alebo [[..]]). Test som nevytvoril."
-    with closing(db()) as conn, conn:
-        cur = conn.execute(
-            "INSERT INTO tests (title, content, show_results, created_at) VALUES (?, ?, ?, ?)",
-            (title.strip() or "Test", content, 1 if show_results else 0, time.time()),
-        )
-        test_id = cur.lastrowid
-    return f"Test {test_id} '{title}' je vytvorený. Počet políčok: {len(key)}."
+def _student_or_error(student: str) -> dict:
+    s = store.find_student(student)
+    if not s:
+        names = ", ".join(x["name"] for x in store.list_students()) or "(žiadni)"
+        raise store.StoreError(f"žiak '{student}' neexistuje. Žiaci: {names}")
+    return s
 
 
 @mcp.tool()
-def list_tests() -> str:
-    """Vypíše všetky testy, stav (čaká / odovzdané) a skóre."""
-    with closing(db()) as conn:
-        rows = conn.execute("SELECT * FROM tests ORDER BY id DESC").fetchall()
-        if not rows:
-            return "Žiadne testy."
-        out = []
-        for r in rows:
-            sub = get_submission(conn, r["id"])
-            state = (f"odovzdané {fmt_time(sub['created_at'])}: {summary_text(sub['grading'])}"
-                     if sub else "čaká na vypracovanie")
-            out.append(f"#{r['id']} | {r['title']} | vytvorené {fmt_time(r['created_at'])} | {state}")
+def list_students() -> str:
+    """Vypíše žiakov: ID, meno, počet tabletov, otvorené úlohy a úlohy na kontrolu."""
+    rows = store.list_students()
+    if not rows:
+        return "Žiadni žiaci. Admin ich vytvorí v /admin."
+    return "\n".join(f"#{s['id']} | {s['name']} | tablety {s['devices']} | otvorené {s['open_tests']} | "
+                     f"na kontrolu {s['to_review']}" for s in rows)
+
+
+@mcp.tool(description=(
+    "Vytvorí novú úlohu pre žiaka. Úloha sa zobrazí v jeho tablete.\n"
+    "student: meno alebo ID žiaka (pozri list_students).\n"
+    "title: názov, napríklad 'Násobilka 3 a 4'.\n"
+    "content: text úlohy vo formáte nižšie.\n"
+    "images: voliteľne {meno: zdroj}; zdroj je SVG text, data URL, base64 alebo https URL. "
+    "V texte sa na obrázok odkáž ![popis](meno) alebo [[popis | meno]].\n"
+    "show_results: True = žiak po odovzdaní vidí, čo má správne; kľúč uvidí až po schválení.\n\n"
+    + markup.FORMAT_HELP))
+def create_test(student: str, title: str, content: str, images: dict[str, str] | None = None,
+                show_results: bool = True) -> str:
+    try:
+        s = _student_or_error(student)
+        t = store.create_test(s["id"], title, content, show_results, images)
+    except store.StoreError as e:
+        return f"Chyba: {e}. Úlohu som nevytvoril."
+    _, key = markup.parse(t["content"])
+    return f"Úloha {t['id']} '{t['title']}' pre žiaka {s['name']} je vytvorená. Počet políčok: {len(key)}."
+
+
+@mcp.tool()
+def upload_image(source: str) -> str:
+    """Uloží obrázok a vráti odkaz img:<id> pre text úlohy. source: SVG text, data URL, base64 alebo https URL."""
+    try:
+        data, mime = images.load(source)
+    except ValueError as e:
+        return f"Chyba: {e}"
+    return store.put_image(data, mime)
+
+
+@mcp.tool()
+def list_tests(student: str = "", status: str = "") -> str:
+    """Vypíše úlohy, najnovšie zmenené prvé.
+
+    student: meno alebo ID žiaka (prázdne = všetci).
+    status: assigned | submitted | returned | approved (prázdne = všetky). submitted = čaká na kontrolu.
+    """
+    try:
+        sid = _student_or_error(student)["id"] if student.strip() else None
+    except store.StoreError as e:
+        return f"Chyba: {e}"
+    if status and status not in store.STATUSES:
+        return f"Chyba: status musí byť jeden z {', '.join(store.STATUSES)}."
+    rows = store.list_tests(sid, status or None)
+    if not rows:
+        return "Žiadne úlohy."
+    out = []
+    for t in rows:
+        line = (f"#{t['id']} | {t['student_name']} | {t['title']} | {t['status']} ({STATUS_SK[t['status']]}) | "
+                f"pokusy {t['attempts']} | zmenené {fmt_time(t['updated_at'])}")
+        if t["attempts"]:
+            a = store.latest_attempt(t["id"])
+            line += f" | {summary_text(a['fields'])}"
+        out.append(line)
     return "\n".join(out)
 
 
 @mcp.tool()
 def get_test(test_id: int) -> str:
-    """Vráti pôvodný text testu."""
-    with closing(db()) as conn:
-        r = get_test_row(conn, test_id)
-    if not r:
-        return f"Test {test_id} neexistuje."
-    return f"# {r['title']}\n\n{r['content']}"
+    """Vráti text úlohy (obrázky sú ako img:<id>)."""
+    t = store.get_test(test_id)
+    if not t:
+        return f"Úloha {test_id} neexistuje."
+    return f"# {t['title']}\nŽiak: {t['student_name']} | stav: {t['status']}\n\n{t['content']}"
 
 
 @mcp.tool()
 def get_results(test_id: int, include_images: bool = True) -> list:
-    """Vráti odpovede dieťaťa k testu: každé políčko, odpoveď, kľúč a stav.
+    """Vráti posledný pokus žiaka: každé políčko, odpoveď, kľúč, automatický stav a značku kontroly.
 
     Odpovede písané prstom sa vrátia ako obrázky (include_images=True).
-    Stav: correct = správne, wrong = nesprávne, manual = skontroluj podľa obrázka, empty = nevyplnené.
+    Stav políčka: correct, wrong, manual (skontroluj podľa obrázka alebo textu), empty.
+    Po kontrole zavolaj review_test.
     """
-    with closing(db()) as conn:
-        r = get_test_row(conn, test_id)
-        if not r:
-            return [f"Test {test_id} neexistuje."]
-        sub = get_submission(conn, test_id)
-        if not sub:
-            return [f"Test {test_id} '{r['title']}' ešte nie je odovzdaný."]
-        drawings = {
-            d["field_id"]: d["png"]
-            for d in conn.execute("SELECT field_id, png FROM drawings WHERE test_id = ?", (test_id,))
-        }
-    _, key = markup.parse(r["content"])
-    g = sub["grading"]
-    head = [f"Test {test_id} '{r['title']}', odovzdané {fmt_time(sub['created_at'])}",
-            f"Súhrn: {summary_text(g)}", ""]
-    rows = []
-    images: list = []
+    t = store.get_test(test_id)
+    if not t:
+        return [f"Úloha {test_id} neexistuje."]
+    a = store.latest_attempt(test_id)
+    if not a:
+        return [f"Úloha {test_id} '{t['title']}' ešte nie je odovzdaná (stav {t['status']})."]
+    _, key = markup.parse(t["content"])
+    pngs = store.drawings(a["id"]) if include_images else {}
+    marks = (a["review"] or {}).get("marks") or {}
+    head = [f"Úloha {test_id} '{t['title']}', žiak {t['student_name']}, stav {t['status']} ({STATUS_SK[t['status']]})",
+            f"Pokus {a['n']}, odovzdané {fmt_time(a['submitted_at'])}",
+            f"Súhrn: {summary_text(a['fields'])}"]
+    if a["review"]:
+        rv = a["review"]
+        head.append(f"Kontrola: {rv['decision']} ({rv['reviewer']}, {fmt_time(rv['created_at'])}): {rv['feedback'] or '-'}")
+    head.append("")
+    rows, out_images = [], []
     for fid, k in key.items():
-        a = sub["answers"].get(fid) or {}
-        status = g["fields"].get(fid, "empty")
-        if a.get("mode") == "draw":
-            given = "napísané prstom (obrázok)" if fid in drawings else "napísané prstom (bez obrázka)"
-        elif a.get("value"):
-            given = f"'{a['value']}' ({'tlačidlo' if a.get('mode') == 'choice' else 'klávesnica'})"
+        ans = a["answers"].get(fid) or {}
+        if ans.get("mode") == "draw":
+            given = "napísané prstom (obrázok)" if fid in a["drawings"] else "napísané prstom (bez obrázka)"
+        elif ans.get("value"):
+            given = f"'{ans['value']}' ({'tlačidlo' if ans['mode'] == 'choice' else 'klávesnica'})"
         else:
             given = "-"
         expected = " / ".join(k["answers"]) if k["answers"] else "(bez kľúča)"
-        rows.append(f"{fid} | {k.get('line', '')} | kľúč: {expected} | odpoveď: {given} | {status}")
-        if include_images and fid in drawings:
-            images.append(f"Obrázok {fid}: {k.get('line', '')} (kľúč: {expected})")
-            images.append(Image(data=drawings[fid], format="png"))
-    return ["\n".join(head + rows)] + images
+        auto = a["grading"]["fields"].get(fid, "empty")
+        row = f"{fid} | {k.get('line', '')} | kľúč: {expected} | odpoveď: {given} | auto: {auto}"
+        if fid in marks:
+            row += f" | značka: {marks[fid].get('status', '-')} {marks[fid].get('note', '')}".rstrip()
+        rows.append(row)
+        if fid in pngs:
+            out_images.append(f"Obrázok {fid}: {k.get('line', '')} (kľúč: {expected})")
+            out_images.append(Image(data=pngs[fid], format="png"))
+    return ["\n".join(head + rows)] + out_images
+
+
+@mcp.tool()
+def review_test(test_id: int, decision: str, feedback: str = "",
+                marks: dict[str, str] | None = None, notes: dict[str, str] | None = None) -> str:
+    """Skontroluje posledný pokus úlohy.
+
+    decision: approved = schválené (OK), returned = vrátené žiakovi na prepracovanie.
+    feedback: správa pre žiaka po slovensky, krátko a povzbudivo.
+    marks: voliteľne {políčko: correct|wrong}, napríklad {"p3": "correct", "p7": "wrong"}.
+      Označ hlavne políčka so stavom manual. Značka prepíše automatický stav.
+    notes: voliteľne {políčko: krátka rada pre žiaka}, napríklad {"p7": "Pozri sa na dĺžeň."}.
+    """
+    combined: dict[str, dict] = {}
+    for fid, status in (marks or {}).items():
+        combined.setdefault(fid, {})["status"] = status
+    for fid, note in (notes or {}).items():
+        combined.setdefault(fid, {})["note"] = note
+    try:
+        t = store.review(test_id, decision, feedback, combined, "AI")
+    except store.StoreError as e:
+        return f"Chyba: {e}"
+    a = store.latest_attempt(test_id)
+    return f"Úloha {test_id} je {STATUS_SK[t['status']]}. {summary_text(a['fields'])}."
 
 
 @mcp.tool()
 def delete_test(test_id: int) -> str:
-    """Zmaže test aj s odpoveďami. Toto sa nedá vrátiť späť."""
-    with closing(db()) as conn, conn:
-        n = conn.execute("DELETE FROM tests WHERE id = ?", (test_id,)).rowcount
-    return f"Test {test_id} je zmazaný." if n else f"Test {test_id} neexistuje."
+    """Zmaže úlohu aj so všetkými pokusmi. Toto sa nedá vrátiť späť."""
+    return f"Úloha {test_id} je zmazaná." if store.delete_test(test_id) else f"Úloha {test_id} neexistuje."
 
 
-@mcp.tool()
-def reopen_test(test_id: int) -> str:
-    """Zmaže odovzdané odpovede. Dieťa potom môže test vypracovať znova."""
-    with closing(db()) as conn, conn:
-        n = conn.execute("DELETE FROM submissions WHERE test_id = ?", (test_id,)).rowcount
-    return f"Test {test_id} je znova otvorený." if n else f"Test {test_id} nemá odovzdané odpovede."
+# ---------------------------------------------------------------- helpers for HTTP
+
+def json_error(msg: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"error": msg}, status_code=status)
 
 
-# ---------------------------------------------------------------- REST for the tablet
+async def read_json(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        raise store.StoreError("chybný JSON") from None
+    if not isinstance(body, dict):
+        raise store.StoreError("chybný JSON")
+    return body
 
-def is_parent(request: Request) -> bool:
-    if "rodic" not in request.query_params:
-        return False
-    return not APP_TOKEN or request.query_params.get("t") == APP_TOKEN
 
+def admin_user(request: Request) -> str | None:
+    if DEV_ADMIN_USER:
+        return DEV_ADMIN_USER
+    user = request.headers.get(ADMIN_HEADER, "").strip()
+    if not user or (ADMIN_USERS and user.lower() not in ADMIN_USERS):
+        return None
+    return user
+
+
+def device_of(request: Request) -> dict | None:
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return None
+    return store.device_by_token(auth[7:].strip())
+
+
+def route(path: str, methods: list[str], who: str):
+    """Register an HTTP route. who: public | device | admin. Map StoreError to HTTP 400."""
+    def deco(fn):
+        async def handler(request: Request) -> Response:
+            if who == "admin":
+                user = admin_user(request)
+                if not user:
+                    return json_error("prístup len pre admina (Authelia)", 403)
+                request.state.user = user
+            elif who == "device":
+                dev = device_of(request)
+                if not dev:
+                    return json_error("tablet nie je spárovaný", 401)
+                request.state.device = dev
+            try:
+                return await fn(request)
+            except store.StoreError as e:
+                return json_error(str(e), 400)
+        mcp.custom_route(path, methods=methods)(handler)
+        return fn
+    return deco
+
+
+def page(name: str) -> FileResponse:
+    return FileResponse(STATIC_DIR / name, headers={
+        "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"})
+
+
+def image_response(img: dict | None) -> Response:
+    if not img:
+        return Response(status_code=404)
+    return Response(img["data"], media_type=img["mime"], headers={
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
+
+
+def png_response(png: bytes | None) -> Response:
+    if png is None:
+        return Response(status_code=404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600",
+                                                          "X-Content-Type-Options": "nosniff"})
+
+
+def decode_png(value) -> bytes | None:
+    img = str(value or "")
+    if "," in img:
+        img = img.split(",", 1)[1]
+    try:
+        png = base64.b64decode(img, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not png.startswith(b"\x89PNG") or len(png) > MAX_PNG_BYTES:
+        return None
+    return png
+
+
+def clean_strokes(value) -> list | None:
+    """Return the strokes rounded to 0.1, or None for bad or too large data."""
+    if not isinstance(value, list) or len(value) > 400:
+        return None
+    out, total = [], 0
+    for stroke in value:
+        if not isinstance(stroke, list):
+            return None
+        total += len(stroke)
+        if total > 40_000:
+            return None
+        pts = []
+        for p in stroke:
+            if (not isinstance(p, list) or len(p) != 2
+                    or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in p)):
+                return None
+            pts.append([round(p[0], 1), round(p[1], 1)])
+        out.append(pts)
+    return out
+
+
+def clean_answers(key: dict, raw: dict) -> tuple[dict, dict]:
+    answers: dict[str, dict] = {}
+    pngs: dict[str, bytes] = {}
+    for fid, a in raw.items():
+        if fid not in key or not isinstance(a, dict):
+            continue
+        kind, mode = key[fid]["kind"], a.get("mode")
+        if mode == "draw":
+            png = decode_png(a.get("image"))
+            if png is None:
+                continue
+            entry: dict = {"mode": "draw"}
+            strokes = clean_strokes(a.get("strokes"))
+            if strokes:
+                entry["strokes"] = strokes
+            answers[fid], pngs[fid] = entry, png
+        elif mode == "text":
+            answers[fid] = {"mode": "text", "value": str(a.get("value") or "")[:2000 if kind == "draw" else 200]}
+        elif mode == "choice" and kind != "draw":
+            answers[fid] = {"mode": "choice", "value": str(a.get("value") or "")[:200]}
+    return answers, pngs
+
+
+# ---------------------------------------------------------------- pages
 
 @mcp.custom_route("/", methods=["GET"])
 async def index(request: Request) -> Response:
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return page("index.html")
+
+
+@mcp.custom_route("/admin", methods=["GET"])
+async def admin_page(request: Request) -> Response:
+    if not admin_user(request):
+        return Response("Prístup len pre admina cez Authelia.", status_code=403)
+    return page("admin.html")
+
+
+@mcp.custom_route("/static/{name}", methods=["GET"])
+async def static_file(request: Request) -> Response:
+    name = request.path_params["name"]
+    if name not in STATIC_FILES:
+        return Response(status_code=404)
+    return FileResponse(STATIC_DIR / name, media_type=STATIC_FILES[name], headers={"Cache-Control": "no-cache"})
 
 
 @mcp.custom_route("/manifest.webmanifest", methods=["GET"])
@@ -235,145 +394,259 @@ async def manifest(request: Request) -> Response:
     return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
 
 
-@mcp.custom_route("/icon.svg", methods=["GET"])
-async def icon(request: Request) -> Response:
-    return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
-
-
-@mcp.custom_route("/api/tests", methods=["GET"])
-async def api_list(request: Request) -> Response:
-    parent = is_parent(request)
-    with closing(db()) as conn:
-        rows = conn.execute("SELECT * FROM tests ORDER BY id DESC").fetchall()
-        items = []
-        for r in rows:
-            sub = get_submission(conn, r["id"])
-            item = {"id": r["id"], "title": r["title"], "created_at": r["created_at"],
-                    "submitted": bool(sub)}
-            if sub and (r["show_results"] or parent):
-                g = sub["grading"]
-                item["summary"] = {"correct": g["correct"], "manual": g["manual"],
-                                   "wrong": sum(1 for s in g["fields"].values() if s == "wrong"),
-                                   "empty": g["empty"]}
-            items.append(item)
-    return JSONResponse({"tests": items, "parent": parent})
-
-
-@mcp.custom_route("/api/tests/{test_id:int}", methods=["GET"])
-async def api_get(request: Request) -> Response:
-    test_id = request.path_params["test_id"]
-    parent = is_parent(request)
-    with closing(db()) as conn:
-        r = get_test_row(conn, test_id)
-        if not r:
-            return JSONResponse({"error": "not found"}, status_code=404)
-        sub = get_submission(conn, test_id)
-        drawn = [d["field_id"] for d in conn.execute(
-            "SELECT field_id FROM drawings WHERE test_id = ?", (test_id,))]
-    lines, key = markup.parse(r["content"])
-    data = {"id": r["id"], "title": r["title"], "lines": lines, "parent": parent,
-            "show_results": bool(r["show_results"]), "submission": None}
-    if sub:
-        reveal = bool(r["show_results"]) or parent
-        data["submission"] = {
-            "created_at": sub["created_at"],
-            "answers": sub["answers"],
-            "drawings": drawn,
-            "fields": sub["grading"]["fields"] if reveal else None,
-            "key": {fid: k["answers"] for fid, k in key.items()} if reveal else None,
-        }
-    return JSONResponse(data)
-
-
-@mcp.custom_route("/api/tests/{test_id:int}/submit", methods=["POST"])
-async def api_submit(request: Request) -> Response:
-    test_id = request.path_params["test_id"]
-    try:
-        body = await request.json()
-        raw_answers = body.get("answers") or {}
-        assert isinstance(raw_answers, dict)
-    except Exception:
-        return JSONResponse({"error": "bad request"}, status_code=400)
-
-    with closing(db()) as conn, conn:
-        r = get_test_row(conn, test_id)
-        if not r:
-            return JSONResponse({"error": "not found"}, status_code=404)
-        if get_submission(conn, test_id):
-            return JSONResponse({"error": "already submitted"}, status_code=409)
-        _, key = markup.parse(r["content"])
-
-        answers: dict[str, dict] = {}
-        pngs: dict[str, bytes] = {}
-        for fid, a in raw_answers.items():
-            if fid not in key or not isinstance(a, dict):
-                continue
-            mode = a.get("mode")
-            if mode == "draw":
-                img = str(a.get("image") or "")
-                if "," in img:
-                    img = img.split(",", 1)[1]
-                try:
-                    png = base64.b64decode(img, validate=True)
-                except (binascii.Error, ValueError):
-                    continue
-                if not png.startswith(b"\x89PNG") or len(png) > MAX_IMAGE_BYTES:
-                    continue
-                pngs[fid] = png
-                answers[fid] = {"mode": "draw"}
-            elif mode in ("text", "choice"):
-                answers[fid] = {"mode": mode, "value": str(a.get("value") or "")[:200]}
-
-        grading = markup.grade(key, answers)
-        conn.execute(
-            "INSERT INTO submissions (test_id, created_at, answers, grading) VALUES (?, ?, ?, ?)",
-            (test_id, time.time(), json.dumps(answers, ensure_ascii=False), json.dumps(grading)),
-        )
-        conn.executemany(
-            "INSERT INTO drawings (test_id, field_id, png) VALUES (?, ?, ?)",
-            [(test_id, fid, png) for fid, png in pngs.items()],
-        )
+@mcp.custom_route("/healthz", methods=["GET"])
+async def healthz(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
-@mcp.custom_route("/api/tests/{test_id:int}/img/{field_id}", methods=["GET"])
-async def api_image(request: Request) -> Response:
-    test_id = request.path_params["test_id"]
-    field_id = request.path_params["field_id"]
-    with closing(db()) as conn:
-        row = conn.execute("SELECT png FROM drawings WHERE test_id = ? AND field_id = ?",
-                           (test_id, field_id)).fetchone()
-    if not row:
+# ---------------------------------------------------------------- tablet API
+
+@route("/api/device/pair", ["POST"], "public")
+async def device_pair(request: Request) -> Response:
+    now = time.time()
+    while _pair_failures and now - _pair_failures[0] > 600:
+        _pair_failures.popleft()
+    if len(_pair_failures) >= 10:
+        return json_error("veľa chybných pokusov; skús to o 10 minút", 429)
+    body = await read_json(request)
+    result = store.pair(str(body.get("code") or ""), str(body.get("name") or ""))
+    if not result:
+        _pair_failures.append(now)
+        return json_error("kód je nesprávny alebo už neplatí", 400)
+    token, student = result
+    return JSONResponse({"token": token, "student": {"id": student["id"], "name": student["name"]}})
+
+
+@route("/api/device/me", ["GET"], "device")
+async def device_me(request: Request) -> Response:
+    d = request.state.device
+    return JSONResponse({"student": {"id": d["student_id"], "name": d["student_name"]}, "device": d["name"]})
+
+
+def _device_test(request: Request, test_id: int) -> dict:
+    t = store.get_test(test_id)
+    if not t or t["student_id"] != request.state.device["student_id"]:
+        raise store.StoreError("úloha neexistuje")
+    return t
+
+
+@route("/api/device/tests", ["GET"], "device")
+async def device_tests(request: Request) -> Response:
+    items = []
+    for t in store.list_tests(request.state.device["student_id"]):
+        item = {k: t[k] for k in ("id", "title", "status", "created_at", "updated_at", "attempts")}
+        if t["show_results"] and t["status"] in ("submitted", "approved") and t["attempts"]:
+            item["summary"] = markup.counts(store.latest_attempt(t["id"])["fields"])
+        items.append(item)
+    return JSONResponse({"tests": items})
+
+
+@route("/api/device/tests/{test_id:int}", ["GET"], "device")
+async def device_test(request: Request) -> Response:
+    t = _device_test(request, request.path_params["test_id"])
+    lines, key = markup.parse(t["content"])
+    status, show = t["status"], bool(t["show_results"])
+    data = {"id": t["id"], "title": t["title"], "lines": lines, "status": status, "show_results": show,
+            "attempt": None, "review": None, "fields": None, "key": None}
+    a = store.latest_attempt(t["id"])
+    if a:
+        data["attempt"] = {"id": a["id"], "n": a["n"], "submitted_at": a["submitted_at"],
+                           "answers": a["answers"], "drawings": a["drawings"]}
+        rv = a["review"]
+        if rv and status in ("returned", "approved"):
+            data["review"] = {"decision": rv["decision"], "feedback": rv["feedback"], "created_at": rv["created_at"],
+                              "notes": {f: m["note"] for f, m in rv["marks"].items() if m.get("note")}}
+        if status == "returned" or (show and status in ("submitted", "approved")):
+            data["fields"] = a["fields"]
+        if show and status == "approved":
+            data["key"] = {fid: k["answers"] for fid, k in key.items()}
+    return JSONResponse(data)
+
+
+@route("/api/device/tests/{test_id:int}/submit", ["POST"], "device")
+async def device_submit(request: Request) -> Response:
+    t = _device_test(request, request.path_params["test_id"])
+    body = await read_json(request)
+    raw = body.get("answers") or {}
+    if not isinstance(raw, dict):
+        return json_error("chybné odpovede")
+    _, key = markup.parse(t["content"])
+    answers, pngs = clean_answers(key, raw)
+    try:
+        attempt_id = store.submit(t["id"], answers, pngs)
+    except store.StoreError as e:
+        return json_error(str(e), 409)
+    return JSONResponse({"ok": True, "attempt_id": attempt_id})
+
+
+@route("/api/device/attempts/{attempt_id:int}/img/{field_id}", ["GET"], "device")
+async def device_drawing(request: Request) -> Response:
+    a = store.get_attempt(request.path_params["attempt_id"])
+    if not a:
         return Response(status_code=404)
-    return Response(row["png"], media_type="image/png")
+    _device_test(request, a["test_id"])
+    return png_response(store.get_drawing(a["id"], request.path_params["field_id"]))
 
 
-# ---------------------------------------------------------------- token check for /mcp
+@route("/api/device/images/{image_id}", ["GET"], "device")
+async def device_image(request: Request) -> Response:
+    return image_response(store.get_image(request.path_params["image_id"]))
 
-class McpTokenGuard:
-    """ASGI middleware: /mcp needs 'Authorization: Bearer APP_TOKEN' or '?token=APP_TOKEN'."""
+
+# ---------------------------------------------------------------- admin API
+
+@route("/api/admin/me", ["GET"], "admin")
+async def admin_me(request: Request) -> Response:
+    return JSONResponse({"user": request.state.user, "format_help": markup.FORMAT_HELP})
+
+
+@route("/api/admin/students", ["GET", "POST"], "admin")
+async def admin_students(request: Request) -> Response:
+    if request.method == "POST":
+        body = await read_json(request)
+        return JSONResponse(store.create_student(str(body.get("name") or "")))
+    students = store.list_students(include_archived=True)
+    for s in students:
+        s["device_list"] = store.list_devices(s["id"])
+    return JSONResponse({"students": students})
+
+
+@route("/api/admin/students/{student_id:int}", ["PATCH", "DELETE"], "admin")
+async def admin_student(request: Request) -> Response:
+    sid = request.path_params["student_id"]
+    if request.method == "DELETE":
+        return JSONResponse({"ok": store.delete_student(sid)})
+    body = await read_json(request)
+    return JSONResponse(store.update_student(
+        sid, name=body.get("name"), archived=body.get("archived") if "archived" in body else None))
+
+
+@route("/api/admin/students/{student_id:int}/pair", ["POST"], "admin")
+async def admin_pair(request: Request) -> Response:
+    return JSONResponse(store.create_pair_code(request.path_params["student_id"]))
+
+
+@route("/api/admin/devices/{device_id:int}", ["DELETE"], "admin")
+async def admin_device(request: Request) -> Response:
+    return JSONResponse({"ok": store.delete_device(request.path_params["device_id"])})
+
+
+@route("/api/admin/tests", ["GET", "POST"], "admin")
+async def admin_tests(request: Request) -> Response:
+    if request.method == "POST":
+        body = await read_json(request)
+        try:
+            sid = int(body.get("student_id"))
+        except (TypeError, ValueError):
+            raise store.StoreError("vyber žiaka") from None
+        t = store.create_test(sid, str(body.get("title") or ""), str(body.get("content") or ""),
+                              bool(body.get("show_results", True)))
+        return JSONResponse({"id": t["id"]})
+    q = request.query_params
+    sid = int(q["student"]) if q.get("student", "").isdigit() else None
+    status = q.get("status") if q.get("status") in store.STATUSES else None
+    items = store.list_tests(sid, status)
+    for t in items:
+        if t["attempts"]:
+            t["summary"] = markup.counts(store.latest_attempt(t["id"])["fields"])
+    return JSONResponse({"tests": items})
+
+
+@route("/api/admin/tests/{test_id:int}", ["GET", "DELETE"], "admin")
+async def admin_test(request: Request) -> Response:
+    tid = request.path_params["test_id"]
+    if request.method == "DELETE":
+        return JSONResponse({"ok": store.delete_test(tid)})
+    t = store.get_test(tid)
+    if not t:
+        return json_error("úloha neexistuje", 404)
+    lines, key = markup.parse(t["content"])
+    t.update(lines=lines, key=key)
+    return JSONResponse({"test": t, "attempts": store.attempts(tid)})
+
+
+@route("/api/admin/tests/{test_id:int}/review", ["POST"], "admin")
+async def admin_review(request: Request) -> Response:
+    body = await read_json(request)
+    marks = body.get("marks") or {}
+    if not isinstance(marks, dict) or not all(isinstance(m, dict) for m in marks.values()):
+        raise store.StoreError("chybné značky")
+    t = store.review(request.path_params["test_id"], str(body.get("decision") or ""),
+                     str(body.get("feedback") or ""), marks, request.state.user)
+    return JSONResponse({"status": t["status"]})
+
+
+@route("/api/admin/preview", ["POST"], "admin")
+async def admin_preview(request: Request) -> Response:
+    body = await read_json(request)
+    content = str(body.get("content") or "")
+    lines, key = markup.parse(content)
+    missing = [r for r in markup.image_refs(content)
+               if r.startswith("img:") and not store.image_exists(r)]
+    return JSONResponse({"lines": lines, "fields": len(key), "missing_images": missing})
+
+
+@route("/api/admin/images", ["POST"], "admin")
+async def admin_upload(request: Request) -> Response:
+    body = await read_json(request)
+    try:
+        data, mime = images.load(str(body.get("source") or ""))
+    except ValueError as e:
+        raise store.StoreError(str(e)) from None
+    return JSONResponse({"ref": store.put_image(data, mime)})
+
+
+@route("/api/admin/images/{image_id}", ["GET"], "admin")
+async def admin_image(request: Request) -> Response:
+    return image_response(store.get_image(request.path_params["image_id"]))
+
+
+@route("/api/admin/attempts/{attempt_id:int}/img/{field_id}", ["GET"], "admin")
+async def admin_drawing(request: Request) -> Response:
+    return png_response(store.get_drawing(request.path_params["attempt_id"], request.path_params["field_id"]))
+
+
+# ---------------------------------------------------------------- guards
+
+class Guard:
+    """ASGI middleware: /mcp needs 'Authorization: Bearer MCP_TOKEN'; a large body gets 413.
+
+    An admin path must arrive unencoded. The proxy then sends it through Authelia for sure.
+    """
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if APP_TOKEN and scope["type"] == "http" and scope["path"].startswith("/mcp"):
+        if scope["type"] == "http":
+            path = scope["path"]
+            if path.startswith(("/admin", "/api/admin")):
+                raw = scope.get("raw_path") or path.encode()
+                if not raw.startswith((b"/admin", b"/api/admin")) or b"%" in raw:
+                    await Response("bad path", status_code=400)(scope, receive, send)
+                    return
             headers = dict(scope.get("headers") or [])
-            auth = headers.get(b"authorization", b"").decode()
-            query = scope.get("query_string", b"").decode()
-            ok = auth == f"Bearer {APP_TOKEN}" or f"token={APP_TOKEN}" in query.split("&")
-            if not ok:
-                await Response("unauthorized", status_code=401)(scope, receive, send)
+            length = headers.get(b"content-length", b"0")
+            if length.isdigit() and int(length) > MAX_BODY_BYTES:
+                await Response("request too large", status_code=413)(scope, receive, send)
                 return
+            if scope["path"].startswith("/mcp"):
+                auth = headers.get(b"authorization", b"").decode("latin-1")
+                if not hmac.compare_digest(auth.encode(), f"Bearer {MCP_TOKEN}".encode()):
+                    await Response("unauthorized", status_code=401)(scope, receive, send)
+                    return
         await self.app(scope, receive, send)
 
 
 def main() -> None:
-    if not APP_TOKEN:
-        raise SystemExit("APP_TOKEN chýba. Nastav APP_TOKEN v súbore .env alebo v prostredí.")
-    init_db()
+    logging.basicConfig(level=logging.INFO)
+    if not MCP_TOKEN:
+        raise SystemExit("MCP_TOKEN chýba. Nastav MCP_TOKEN v súbore .env alebo v prostredí.")
+    if DEV_ADMIN_USER:
+        log.warning("DEV_ADMIN_USER je nastavený: /admin je otvorený bez Authelia. Iba pre vývoj!")
+    store.init(DATA_DIR)
     app = mcp.streamable_http_app()
-    uvicorn.run(McpTokenGuard(app), host="0.0.0.0", port=PORT, log_level="info")
+    uvicorn.run(Guard(app), host="0.0.0.0", port=PORT, log_level="info")
 
 
 if __name__ == "__main__":

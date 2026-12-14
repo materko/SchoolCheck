@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/common.css">
+<title>SchoolCheck – admin</title>
+<style>
+  header { background: var(--ink); color: #fff; display: flex; align-items: center; gap: 6px; padding: 10px 18px; flex-wrap: wrap; }
+  header b { font-size: 18px; margin-right: 14px; }
+  header a { color: #cfd6e6; text-decoration: none; padding: 6px 12px; border-radius: 8px; }
+  header a.on { background: rgba(255,255,255,.15); color: #fff; }
+  header .user { margin-left: auto; color: #9aa4ba; font-size: 14px; }
+  main { max-width: 1300px; margin: 0 auto; padding: 18px; }
+  h2 { margin: 6px 0 14px; font-size: 22px; }
+  h3 { margin: 18px 0 8px; font-size: 17px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  th { background: #eef1f7; color: var(--muted); font-weight: 600; }
+  tr.click { cursor: pointer; } tr.click:hover td { background: #f7f9fd; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  select, input[type=text], textarea.src { font: inherit; font-size: 15px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  textarea.src { width: 100%; min-height: 420px; font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
+  textarea.fb { width: 100%; min-height: 80px; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .box { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .fieldwrap { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
+  .marks { display: inline-flex; gap: 2px; margin-left: 2px; }
+  .marks button { padding: 0 7px; font-size: 14px; line-height: 24px; border-radius: 6px; background: #eef1f7; color: var(--muted); }
+  .marks button.ok.on { background: var(--green); color: #fff; }
+  .marks button.no.on { background: var(--red); color: #fff; }
+  .marks input { width: 130px; font-size: 13px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .tag { font-size: 12px; padding: 1px 6px; border-radius: 6px; background: #eef1f7; color: var(--muted); margin-left: 3px; }
+  pre.help { white-space: pre-wrap; font-size: 13px; background: #f7f9fd; padding: 10px; border-radius: 8px; }
+  .code { font-size: 64px; letter-spacing: 10px; font-weight: 700; color: var(--pen); margin: 10px 0; }
+  .dev { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 3px 0; }
+  .student { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .student .name { font-size: 18px; font-weight: 700; min-width: 160px; }
+</style>
+</head>
+<body class="compact">
+<header>
+  <b>SchoolCheck</b>
+  <a href="#/" data-nav="review">Na kontrolu</a>
+  <a href="#/all" data-nav="all">Všetky úlohy</a>
+  <a href="#/new" data-nav="new">Nová úloha</a>
+  <a href="#/students" data-nav="students">Žiaci a tablety</a>
+  <span class="user" id="user"></span>
+</header>
+<main id="main"></main>
+<script src="/static/common.js"></script>
+<script>
+"use strict";
+const STATUS_SK = { assigned: "čaká na žiaka", submitted: "na kontrolu", returned: "vrátené", approved: "schválené" };
+let ME = null;
+
+async function api(path, opts = {}) {
+  let r;
+  try { r = await fetch(path, { credentials: "same-origin", ...opts,
+    headers: { ...(opts.body ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) } }); }
+  catch { throw new Error("spojenie zlyhalo alebo vypršalo prihlásenie – obnov stránku"); }
+  let data = null; try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error(data?.error || "HTTP " + r.status);
+  return data;
+}
+const post = (p, body, method = "POST") => api(p, { method, body: JSON.stringify(body) });
+const imageUrl = ref => Promise.resolve("/api/admin/images/" + encodeURIComponent(ref.slice(4)));
+const pill = s => h("span", { class: "pill " + s }, STATUS_SK[s]);
+const sumText = c => c ? `✓ ${c.correct} ✗ ${c.wrong} ? ${c.manual} – ${c.empty} / ${c.total}` : "";
+function fail(e) { toast("Chyba: " + e.message); }
+
+window.addEventListener("hashchange", route);
+(async () => {
+  try { ME = await api("/api/admin/me"); $("#user").textContent = "👤 " + ME.user; } catch (e) { $("#main").textContent = e.message; return; }
+  route();
+})();
+
+function route() {
+  const hsh = location.hash || "#/";
+  const nav = hsh.startsWith("#/t/") ? "" : hsh.startsWith("#/all") ? "all" : hsh.startsWith("#/new") ? "new"
+    : hsh.startsWith("#/students") ? "students" : "review";
+  document.querySelectorAll("header a").forEach(a => a.classList.toggle("on", a.dataset.nav === nav));
+  const m = hsh.match(/^#\/t\/(\d+)/);
+  if (m) return showTest(+m[1]);
+  if (nav === "all") return showTests(false);
+  if (nav === "new") return showNew();
+  if (nav === "students") return showStudents();
+  return showTests(true);
+}
+
+/* ------------------------------------------------------------ test list */
+async function showTests(onlyReview) {
+  const main = $("#main");
+  const [{ students }, ] = await Promise.all([api("/api/admin/students")]).catch(e => { fail(e); return [{ students: [] }]; });
+  const fStudent = h("select", {}, h("option", { value: "" }, "všetci žiaci"), students.map(s => h("option", { value: s.id }, s.name)));
+  const fStatus = h("select", {}, h("option", { value: "" }, "všetky stavy"),
+    Object.entries(STATUS_SK).map(([k, v]) => h("option", { value: k }, v)));
+  const table = h("div");
+  async function load() {
+    const q = new URLSearchParams();
+    if (onlyReview) q.set("status", "submitted");
+    else { if (fStudent.value) q.set("student", fStudent.value); if (fStatus.value) q.set("status", fStatus.value); }
+    let data; try { data = await api("/api/admin/tests?" + q); } catch (e) { return fail(e); }
+    if (!data.tests.length) return table.replaceChildren(h("p", { class: "empty-state" }, onlyReview ? "Nič nečaká na kontrolu. 🙂" : "Žiadne úlohy."));
+    table.replaceChildren(h("table", {},
+      h("tr", {}, ["#", "Žiak", "Úloha", "Stav", "Pokusy", "Výsledok", "Zmenené"].map(x => h("th", {}, x))),
+      data.tests.map(t => h("tr", { class: "click", onclick: () => { location.hash = "#/t/" + t.id; } },
+        h("td", {}, t.id), h("td", {}, t.student_name), h("td", {}, t.title), h("td", {}, pill(t.status)),
+        h("td", {}, t.attempts), h("td", {}, sumText(t.summary)), h("td", { class: "muted" }, fmtDate(t.updated_at))))));
+  }
+  fStudent.onchange = fStatus.onchange = load;
+  main.replaceChildren(h("h2", {}, onlyReview ? "Na kontrolu" : "Všetky úlohy"),
+    onlyReview ? null : h("div", { class: "bar" }, fStudent, fStatus), table);
+  load();
+}
+
+/* ------------------------------------------------------------ test detail and review */
+async function showTest(id) {
+  let data; try { data = await api("/api/admin/tests/" + id); } catch (e) { $("#main").textContent = e.message; return; }
+  const t = data.test, attempts = data.attempts, at = attempts[attempts.length - 1] || null;
+  const marks = JSON.parse(JSON.stringify(at?.review?.marks || {}));
+  const statusOf = fid => marks[fid]?.status || at?.grading.fields[fid] || "empty";
+  const clsOf = st => ({ correct: "correct", wrong: "wrong", manual: "manual", empty: "empty-ans" }[st]);
+  const keyText = fid => (t.key[fid]?.answers || []).join(" / ");
+  const refreshers = [];
+
+  function markControls(fid, onChange) {
+    const ok = h("button", { class: "ok", title: "správne" }, "✓"), no = h("button", { class: "no", title: "nesprávne" }, "✗");
+    const note = h("input", { type: "text", placeholder: "rada pre žiaka", value: marks[fid]?.note || "" });
+    const paint = () => { ok.classList.toggle("on", marks[fid]?.status === "correct"); no.classList.toggle("on", marks[fid]?.status === "wrong"); onChange(); };
+    const set = st => { marks[fid] = marks[fid] || {}; if (marks[fid].status === st) delete marks[fid].status; else marks[fid].status = st; paint(); };
+    ok.onclick = () => set("correct"); no.onclick = () => set("wrong");
+    note.oninput = () => { marks[fid] = marks[fid] || {}; marks[fid].note = note.value; };
+    refreshers.push(paint);
+    return h("span", { class: "marks" }, ok, no, note);
+  }
+
+  const sheet = renderSheet(t.lines, {
+    imageUrl,
+    blank(seg) {
+      const a = at?.answers[seg.id];
+      const content = !at ? keyText(seg.id) || "?" : !a ? " " : a.mode === "draw"
+        ? h("img", { src: `/api/admin/attempts/${at.id}/img/${encodeURIComponent(seg.id)}`, alt: "" }) : a.value;
+      const el = h("span", { class: "blank " + (at ? clsOf(statusOf(seg.id)) : "filled") }, content);
+      if (!at) return el;
+      const wrap = h("span", { class: "fieldwrap" }, el, h("span", { class: "key", title: "kľúč" }, keyText(seg.id) || "bez kľúča"),
+        h("span", { class: "tag" }, seg.id),
+        markControls(seg.id, () => { el.className = "blank " + clsOf(statusOf(seg.id)); }));
+      return wrap;
+    },
+    draw(seg) {
+      const a = at?.answers[seg.id];
+      const box = h("div", { class: "drawfield" }, h("div", { class: "label" }, (seg.label || "") + " ", h("span", { class: "tag" }, seg.id)));
+      if (!at) {
+        if (seg.bg) box.append(h("img", { class: "answer", src: "/api/admin/images/" + encodeURIComponent(seg.bg.slice(4)), alt: "" }));
+        else box.append(h("div", { class: "textanswer muted" }, "(plocha na písanie)"));
+        return box;
+      }
+      box.append(!a ? h("div", { class: "label" }, "(nevyplnené)")
+        : a.mode === "draw" ? h("img", { class: "answer", src: `/api/admin/attempts/${at.id}/img/${encodeURIComponent(seg.id)}`, alt: "" })
+        : h("div", { class: "textanswer" }, a.value));
+      box.append(h("div", {}, markControls(seg.id, () => { box.className = "drawfield " + clsOf(statusOf(seg.id)); })));
+      return box;
+    },
+  });
+  refreshers.forEach(f => f());
+
+  const info = h("div", { class: "box" },
+    h("h2", {}, t.title, " ", pill(t.status)),
+    h("div", { class: "muted" }, `Žiak: ${t.student_name} · vytvorené ${fmtDate(t.created_at)} · `,
+      t.show_results ? "žiak vidí výsledok" : "žiak nevidí výsledok", ` · pokusy: ${attempts.length}`));
+
+  const parts = [info];
+  if (at) {
+    const fb = h("textarea", { class: "fb", placeholder: "Správa pre žiaka (uvidí ju v tablete)", value: at.review?.feedback || "" });
+    const send = async decision => {
+      try {
+        await post(`/api/admin/tests/${id}/review`, { decision, feedback: fb.value, marks });
+        toast(decision === "approved" ? "Schválené ✓" : "Vrátené na prepracovanie"); showTest(id);
+      } catch (e) { fail(e); }
+    };
+    parts.push(h("div", { class: "box" },
+      h("div", { class: "muted" }, `Pokus ${at.n}, odovzdané ${fmtDate(at.submitted_at)}. `,
+        at.review ? `Posledná kontrola: ${STATUS_SK[at.review.decision]} (${at.review.reviewer}, ${fmtDate(at.review.created_at)}).` : "Zatiaľ bez kontroly."),
+      h("p", { class: "muted" }, "Farba políčka: automatická kontrola, ✓/✗ ju prepíše. Oranžové (?) treba skontrolovať."),
+      sheet,
+      h("h3", {}, "Kontrola"), fb,
+      h("div", { class: "actions", style: "margin:12px 0 0" },
+        h("button", { class: "btn orange", onclick: () => send("returned") }, "↩ Vrátiť na prepracovanie"),
+        h("button", { class: "btn green", onclick: () => send("approved") }, "✓ Schváliť"))));
+  } else {
+    parts.push(h("div", { class: "box" }, h("p", { class: "muted" }, "Žiak úlohu ešte neodovzdal. Náhľad s kľúčom:"), sheet));
+  }
+  if (attempts.length > 1 || attempts[0]?.review) {
+    parts.push(h("div", { class: "box" }, h("h3", {}, "História"), h("table", {},
+      h("tr", {}, ["Pokus", "Odovzdané", "Výsledok", "Kontrola", "Správa"].map(x => h("th", {}, x))),
+      attempts.map(a => h("tr", {}, h("td", {}, a.n), h("td", {}, fmtDate(a.submitted_at)),
+        h("td", {}, sumText(Object.values(a.fields).reduce((c, s) => (c[s]++, c), { correct: 0, wrong: 0, manual: 0, empty: 0, total: Object.keys(a.fields).length }))),
+        h("td", {}, a.review ? `${STATUS_SK[a.review.decision]} · ${a.review.reviewer}` : "-"),
+        h("td", {}, a.review?.feedback || ""))))));
+  }
+  parts.push(h("div", { class: "box" },
+    h("details", {}, h("summary", {}, "Text úlohy"), h("pre", { class: "help" }, t.content)),
+    h("div", { class: "actions", style: "margin:12px 0 0" },
+      h("button", { class: "btn", onclick: () => { sessionStorage.setItem("sc-copy", JSON.stringify({ title: t.title, content: t.content, show_results: t.show_results })); location.hash = "#/new"; } }, "Kopírovať do novej úlohy"),
+      h("button", { class: "btn danger", onclick: async () => {
+        if (!await confirmDialog(`Zmazať úlohu „${t.title}“ aj so všetkými odpoveďami?`, "Zmazať", "Nie")) return;
+        try { await api("/api/admin/tests/" + id, { method: "DELETE" }); toast("Zmazané"); location.hash = "#/all"; } catch (e) { fail(e); }
+      } }, "Zmazať úlohu"))));
+  $("#main").replaceChildren(...parts);
+}
+
+/* ------------------------------------------------------------ new test */
+async function showNew() {
+  let students = [];
+  try { students = (await api("/api/admin/students")).students.filter(s => !s.archived); } catch (e) { fail(e); }
+  const copy = JSON.parse(sessionStorage.getItem("sc-copy") || "null"); sessionStorage.removeItem("sc-copy");
+  const student = h("select", {}, students.map(s => h("option", { value: s.id }, s.name)));
+  const title = h("input", { type: "text", placeholder: "Názov úlohy", style: "flex:1;min-width:220px", value: copy?.title || "" });
+  const show = h("input", { type: "checkbox", id: "show" }); show.checked = copy ? !!copy.show_results : true;
+  const src = h("textarea", { class: "src", spellcheck: "false", value: copy?.content || "# Nadpis\n3 · 4 = [12]\nb{i|*y}t\n[[Napíš vetu.]]" });
+  const preview = h("div"), info = h("div", { class: "muted" });
+  const file = h("input", { type: "file", accept: "image/*", style: "display:none" });
+  let timer = null;
+  async function refresh() {
+    try {
+      const p = await post("/api/admin/preview", { content: src.value });
+      info.textContent = `Políčok: ${p.fields}` + (p.missing_images.length ? ` · chýbajúce obrázky: ${p.missing_images.join(", ")}` : "");
+      preview.replaceChildren(renderSheet(p.lines, {
+        imageUrl,
+        blank: seg => h("span", { class: "blank" }, seg.choices ? seg.choices.join("/") : " "),
+        draw: seg => h("div", { class: "drawfield" }, h("div", { class: "label" }, seg.label),
+          seg.bg?.startsWith("img:") ? h("img", { class: "answer", src: "/api/admin/images/" + encodeURIComponent(seg.bg.slice(4)) })
+            : h("div", { class: "textanswer muted" }, seg.bg ? `obrázok ${seg.bg}` : "(plocha na písanie)")),
+      }));
+    } catch (e) { info.textContent = e.message; }
+  }
+  src.oninput = () => { clearTimeout(timer); timer = setTimeout(refresh, 350); };
+  file.onchange = () => {
+    const f = file.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = async () => {
+      try {
+        const { ref } = await post("/api/admin/images", { source: rd.result });
+        const ins = `![${f.name.replace(/\.[^.]+$/, "")}](${ref})`;
+        const p = src.selectionStart ?? src.value.length;
+        src.value = src.value.slice(0, p) + ins + src.value.slice(p); refresh();
+      } catch (e) { fail(e); }
+      file.value = "";
+    };
+    rd.readAsDataURL(f);
+  };
+  const create = h("button", { class: "btn primary", onclick: async () => {
+    if (!student.value) return toast("Najprv vytvor žiaka v časti Žiaci a tablety.");
+    create.disabled = true;
+    try {
+      const r = await post("/api/admin/tests", { student_id: +student.value, title: title.value, content: src.value, show_results: show.checked });
+      toast("Úloha je vytvorená"); location.hash = "#/t/" + r.id;
+    } catch (e) { fail(e); create.disabled = false; }
+  } }, "Vytvoriť úlohu");
+  $("#main").replaceChildren(h("h2", {}, "Nová úloha"),
+    h("div", { class: "bar" }, student, title, h("label", {}, show, " žiak vidí výsledok"), create),
+    h("div", { class: "grid2" },
+      h("div", {}, src, h("div", { class: "bar", style: "margin-top:8px" },
+        h("button", { class: "btn", onclick: () => file.click() }, "🖼️ Vložiť obrázok"), file),
+        h("details", {}, h("summary", {}, "Formát textu"), h("pre", { class: "help" }, ME.format_help))),
+      h("div", {}, info, preview)));
+  refresh();
+}
+
+/* ------------------------------------------------------------ students and tablets */
+async function showStudents() {
+  let data; try { data = await api("/api/admin/students"); } catch (e) { $("#main").textContent = e.message; return; }
+  const name = h("input", { type: "text", placeholder: "Meno žiaka", maxlength: "60" });
+  const add = async () => { try { await post("/api/admin/students", { name: name.value }); showStudents(); } catch (e) { fail(e); } };
+  name.addEventListener("keydown", e => { if (e.key === "Enter") add(); });
+  const card = s => h("div", { class: "box student" },
+    h("div", { class: "name" }, s.name, s.archived ? h("span", { class: "tag" }, "archivovaný") : null,
+      h("div", { class: "muted" }, `otvorené ${s.open_tests} · na kontrolu ${s.to_review}`)),
+    h("div", { style: "flex:1;min-width:260px" },
+      s.device_list.length ? s.device_list.map(d => h("div", { class: "dev" }, "📱 ", h("b", {}, d.name),
+        h("span", { class: "muted" }, `spárovaný ${fmtDate(d.created_at)}, naposledy ${d.last_seen ? fmtDate(d.last_seen) : "-"}`),
+        h("button", { class: "btn danger", onclick: async () => {
+          if (!await confirmDialog(`Odpojiť tablet „${d.name}“? Tablet bude treba spárovať znova.`, "Odpojiť", "Nie")) return;
+          try { await api("/api/admin/devices/" + d.id, { method: "DELETE" }); showStudents(); } catch (e) { fail(e); }
+        } }, "Odpojiť")))
+        : h("div", { class: "muted" }, "Žiadny spárovaný tablet.")),
+    h("div", { class: "bar" },
+      h("button", { class: "btn primary", onclick: () => pairDialog(s) }, "Spárovať tablet"),
+      h("button", { class: "btn", onclick: async () => {
+        const n = prompt("Nové meno", s.name); if (!n) return;
+        try { await post("/api/admin/students/" + s.id, { name: n }, "PATCH"); showStudents(); } catch (e) { fail(e); }
+      } }, "Premenovať"),
+      h("button", { class: "btn", onclick: async () => {
+        try { await post("/api/admin/students/" + s.id, { archived: !s.archived }, "PATCH"); showStudents(); } catch (e) { fail(e); }
+      } }, s.archived ? "Obnoviť" : "Archivovať"),
+      h("button", { class: "btn danger", onclick: async () => {
+        if (!await confirmDialog(`Zmazať žiaka „${s.name}“ aj so všetkými úlohami a tabletmi?`, "Zmazať", "Nie")) return;
+        try { await api("/api/admin/students/" + s.id, { method: "DELETE" }); showStudents(); } catch (e) { fail(e); }
+      } }, "Zmazať")));
+  $("#main").replaceChildren(h("h2", {}, "Žiaci a tablety"),
+    h("div", { class: "bar" }, name, h("button", { class: "btn primary", onclick: add }, "Pridať žiaka")),
+    ...(data.students.length ? data.students.map(card) : [h("p", { class: "empty-state" }, "Zatiaľ žiadny žiak.")]));
+}
+
+async function pairDialog(s) {
+  let p; try { p = await post(`/api/admin/students/${s.id}/pair`, {}); } catch (e) { return fail(e); }
+  const link = `${location.origin}/#pair=${p.code}`;
+  const left = h("div", { class: "muted" });
+  const ov = h("div", { class: "overlay center" }, h("div", { class: "dialog" },
+    h("p", {}, `Tablet pre žiaka ${s.name}: otvor na tablete ${location.origin} a zadaj kód`),
+    h("div", { class: "code" }, p.code),
+    h("p", { class: "muted" }, "alebo otvor na tablete odkaz: ", h("br"), h("a", { href: link, target: "_blank" }, link)),
+    left,
+    h("div", { class: "actions", style: "justify-content:center" },
+      h("button", { class: "btn", onclick: () => navigator.clipboard?.writeText(link).then(() => toast("Skopírované")) }, "Kopírovať odkaz"),
+      h("button", { class: "btn primary", onclick: () => { clearInterval(tm); ov.remove(); showStudents(); } }, "Zavrieť"))));
+  const tick = () => { const sec = Math.max(0, Math.round(p.expires_at - Date.now() / 1000)); left.textContent = sec ? `Kód platí ešte ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : "Kód už neplatí."; };
+  const tm = setInterval(tick, 1000); tick();
+  document.body.append(ov);
+}
+</script>
+</body>
+</html>

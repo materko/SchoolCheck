@@ -1,16 +1,42 @@
 # - Start: docker compose up -d --build
-# - Put APP_TOKEN in the .env file next to this file.
+# - Put MCP_TOKEN and SCHOOLCHECK_HOST in the .env file next to this file (see README.md).
+# - Traefik sends /admin and /api/admin through the Authelia middleware; the rest goes to the app without SSO.
+# - The app checks the MCP token on /mcp and the tablet token on /api/device itself.
+# - The container publishes no port; only Traefik reaches it through the network TRAEFIK_NETWORK.
 services:
-  skolske-ulohy:
+  schoolcheck:
     build: .
-    container_name: skolske-ulohy
+    image: schoolcheck:local
+    container_name: schoolcheck
     restart: unless-stopped
-    ports:
-      - "8080:8080"
     environment:
-      APP_TOKEN: ${APP_TOKEN:?APP_TOKEN chýba v súbore .env}
+      MCP_TOKEN: ${MCP_TOKEN:?MCP_TOKEN chýba v súbore .env}
+      ADMIN_USERS: ${ADMIN_USERS:-}
     volumes:
-      - ulohy-data:/data
+      - ${DATA_PATH:-schoolcheck-data}:/data
+    networks: [proxy]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-proxy}
+      - traefik.http.services.schoolcheck.loadbalancer.server.port=8080
+      # tablet, MCP, static files: no SSO
+      - traefik.http.routers.schoolcheck.rule=Host(`${SCHOOLCHECK_HOST:?SCHOOLCHECK_HOST chýba v súbore .env}`)
+      - traefik.http.routers.schoolcheck.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.schoolcheck.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.schoolcheck.service=schoolcheck
+      - traefik.http.routers.schoolcheck.priority=10
+      # admin: always through Authelia, which sets the header Remote-User
+      - traefik.http.routers.schoolcheck-admin.rule=Host(`${SCHOOLCHECK_HOST}`) && (Path(`/admin`) || PathPrefix(`/admin/`) || PathPrefix(`/api/admin`))
+      - traefik.http.routers.schoolcheck-admin.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.schoolcheck-admin.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.schoolcheck-admin.service=schoolcheck
+      - traefik.http.routers.schoolcheck-admin.priority=100
+      - traefik.http.routers.schoolcheck-admin.middlewares=${AUTHELIA_MIDDLEWARE:-authelia@docker}
+
+networks:
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK:-proxy}
 
 volumes:
-  ulohy-data:
+  schoolcheck-data:
