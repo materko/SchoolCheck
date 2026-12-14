@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#2f6fde">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<title>Úlohy</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --card: #fff; --ink: #1d2433; --muted: #6b7489; --line: #d9deea;
+    --blue: #2f6fde; --blue-soft: #e5eeff; --green: #1e9e5a; --green-soft: #e3f6ec;
+    --red: #d93d3d; --red-soft: #fde8e8; --orange: #d98a1e; --orange-soft: #fff2de;
+    --pen: #1a3c8f;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 24px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overscroll-behavior: contain; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 14px; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--blue); color: #fff;
+    display: flex; align-items: center; gap: 16px; padding: 12px 20px; }
+  header h1 { font-size: 26px; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header button { background: rgba(255,255,255,.18); color: #fff; padding: 8px 18px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  .badge-parent { background: #ffd34d; color: #523c00; border-radius: 10px; padding: 2px 10px; font-size: 16px; }
+
+  /* list */
+  .cards { display: grid; gap: 16px; }
+  .card { background: var(--card); border-radius: 18px; padding: 20px 24px; display: flex;
+    align-items: center; gap: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); width: 100%; text-align: left; color: var(--ink); }
+  .card .t { flex: 1; } .card .t b { display: block; font-size: 28px; }
+  .card .t small { color: var(--muted); font-size: 18px; }
+  .pill { border-radius: 999px; padding: 6px 16px; font-size: 18px; font-weight: 600; white-space: nowrap; }
+  .pill.new { background: var(--blue-soft); color: var(--blue); }
+  .pill.done { background: var(--green-soft); color: var(--green); }
+  .empty-state { text-align: center; color: var(--muted); padding: 60px 0; }
+
+  /* test */
+  .sheet { background: var(--card); border-radius: 18px; padding: 24px 28px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .row { min-height: 1.6em; margin: 10px 0; font-size: 30px; line-height: 2.1; }
+  .row.heading { font-size: 32px; font-weight: 700; color: var(--blue); margin-top: 18px; }
+  .row.empty { min-height: .6em; margin: 0; }
+  .blank { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+    min-height: 56px; min-width: 64px; padding: 0 10px; margin: 0 4px; border-radius: 12px;
+    background: var(--blue-soft); border: 3px dashed #9db8ee; color: var(--pen); font-weight: 700; }
+  .blank.filled { border-style: solid; border-color: var(--blue); background: #fff; }
+  .blank img { height: 52px; display: block; }
+  .blank.correct { border: 3px solid var(--green); background: var(--green-soft); color: var(--green); }
+  .blank.wrong { border: 3px solid var(--red); background: var(--red-soft); color: var(--red); }
+  .blank.manual { border: 3px solid var(--orange); background: var(--orange-soft); }
+  .blank.empty-ans { border: 3px dashed var(--muted); background: #f0f0f0; }
+  .key { font-size: 18px; color: var(--green); font-weight: 600; margin-left: 2px; vertical-align: super; }
+  .drawfield { margin: 8px 0 18px; }
+  .drawfield .label { font-size: 22px; color: var(--muted); }
+  .drawfield img { max-width: 100%; border: 3px solid var(--line); border-radius: 12px; background: #fff; display: block; }
+  .drawfield.manual img { border-color: var(--orange); }
+  .pad-wrap { position: relative; }
+  canvas.pad { width: 100%; display: block; border-radius: 14px; border: 3px solid var(--line); touch-action: none;
+    background-color: #fff;
+    background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(25% - 2px), #e6ebf5 calc(25% - 2px), #e6ebf5 25%); }
+  .pad-tools { display: flex; gap: 10px; margin-top: 8px; }
+  .btn { padding: 12px 22px; background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+  .btn.primary { background: var(--blue); color: #fff; }
+  .btn.danger { background: var(--red-soft); color: var(--red); }
+  .btn.big { font-size: 28px; padding: 16px 34px; }
+  .actions { display: flex; justify-content: flex-end; gap: 14px; margin: 22px 0 40px; }
+  .summary { border-radius: 18px; padding: 18px 24px; margin-bottom: 18px; font-size: 26px; font-weight: 600; }
+  .summary.ok { background: var(--green-soft); color: var(--green); }
+  .summary.neutral { background: var(--blue-soft); color: var(--blue); }
+  .summary small { display: block; font-weight: 400; font-size: 20px; color: var(--ink); }
+
+  /* bottom sheet */
+  .overlay { position: fixed; inset: 0; background: rgba(15,22,40,.45); z-index: 20; display: flex;
+    align-items: flex-end; justify-content: center; }
+  .panel { background: #fff; width: 100%; max-width: 1000px; border-radius: 24px 24px 0 0; padding: 18px 24px 24px;
+    max-height: 92vh; overflow: auto; }
+  .panel .ctx { font-size: 30px; margin-bottom: 12px; }
+  .panel .ctx .here { background: #ffe58a; border-radius: 8px; padding: 0 12px; }
+  .tabs { display: flex; gap: 10px; margin-bottom: 14px; }
+  .tabs button { flex: 1; padding: 12px; background: #eef1f7; color: var(--muted); font-weight: 600; }
+  .tabs button.on { background: var(--blue); color: #fff; }
+  .choices { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; padding: 20px 0; }
+  .choices button { min-width: 120px; min-height: 120px; font-size: 56px; font-weight: 700; background: var(--blue-soft);
+    color: var(--pen); border: 3px solid #9db8ee; }
+  .choices button.on { background: var(--blue); color: #fff; }
+  .panel input[type=text] { width: 100%; font-size: 48px; padding: 14px 20px; border: 3px solid var(--line);
+    border-radius: 14px; text-align: center; color: var(--pen); font-weight: 700; }
+  .panel-actions { display: flex; gap: 12px; justify-content: space-between; margin-top: 16px; }
+  .dialog { background: #fff; border-radius: 24px; padding: 28px; max-width: 560px; margin: auto; text-align: center; }
+  .dialog p { margin: 0 0 20px; }
+  .overlay.center { align-items: center; }
+  .toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%); background: var(--ink); color: #fff;
+    padding: 12px 24px; border-radius: 14px; z-index: 30; font-size: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" hidden>←</button>
+  <h1 id="title">Moje úlohy</h1>
+  <span id="parentBadge" class="badge-parent" hidden>rodič</span>
+  <button id="reload" title="Obnoviť">⟳</button>
+</header>
+<main id="main"></main>
+
+<script>
+"use strict";
+const $ = (sel, el = document) => el.querySelector(sel);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+};
+const QS = location.search;               // keeps ?rodic&t=... for the parent view
+const api = (path, opts) => fetch(path + QS, opts).then(r => r.ok ? r.json() : Promise.reject(r));
+const fmtDate = ts => new Date(ts * 1000).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+function toast(msg) { const t = h("div", { class: "toast" }, msg); document.body.append(t); setTimeout(() => t.remove(), 2500); }
+
+/* ------------------------------------------------------------ drawing pad */
+class Pad {
+  constructor(canvas, w, h, strokes, onChange) {
+    this.c = canvas; this.w = w; this.h = h; this.strokes = strokes || []; this.onChange = onChange;
+    this.cur = null; this.lineWidth = Math.max(5, w / 150);
+    canvas.style.aspectRatio = `${w} / ${h}`;
+    this.resize();
+    this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(canvas);
+    canvas.addEventListener("pointerdown", e => this.down(e));
+    canvas.addEventListener("pointermove", e => this.move(e));
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) canvas.addEventListener(ev, e => this.up(e));
+  }
+  resize() {
+    const r = this.c.getBoundingClientRect(); if (!r.width) return;
+    const dpr = window.devicePixelRatio || 1;
+    this.c.width = Math.round(r.width * dpr); this.c.height = Math.round(r.width * dpr * this.h / this.w);
+    this.redraw();
+  }
+  pt(e) { const r = this.c.getBoundingClientRect(); return [(e.clientX - r.left) * this.w / r.width, (e.clientY - r.top) * this.h / r.height]; }
+  down(e) { e.preventDefault(); this.c.setPointerCapture(e.pointerId); this.cur = [this.pt(e)]; this.strokes.push(this.cur); this.redraw(); }
+  move(e) { if (!this.cur) return; e.preventDefault(); for (const ce of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) this.cur.push(this.pt(ce)); this.redraw(); }
+  up() { if (!this.cur) return; this.cur = null; this.onChange && this.onChange(this.strokes); }
+  undo() { this.strokes.pop(); this.redraw(); this.onChange && this.onChange(this.strokes); }
+  clear() { this.strokes.length = 0; this.redraw(); this.onChange && this.onChange(this.strokes); }
+  redraw() { Pad.paint(this.c.getContext("2d"), this.strokes, this.c.width / this.w, this.lineWidth, false); }
+  static paint(ctx, strokes, scale, lw, whiteBg) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    if (whiteBg) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height); }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--pen").trim() || "#1a3c8f";
+    ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    for (const s of strokes) {
+      if (s.length === 1) { ctx.beginPath(); ctx.arc(s[0][0], s[0][1], lw / 2, 0, Math.PI * 2); ctx.fill(); continue; }
+      ctx.beginPath(); ctx.moveTo(s[0][0], s[0][1]);
+      for (let i = 1; i < s.length - 1; i++) {
+        const mx = (s[i][0] + s[i + 1][0]) / 2, my = (s[i][1] + s[i + 1][1]) / 2;
+        ctx.quadraticCurveTo(s[i][0], s[i][1], mx, my);
+      }
+      const last = s[s.length - 1]; ctx.lineTo(last[0], last[1]); ctx.stroke();
+    }
+  }
+  static toPng(strokes, w, h) {
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    Pad.paint(c.getContext("2d"), strokes, 1, Math.max(5, w / 150), true);
+    return c.toDataURL("image/png");
+  }
+  // small preview for a blank: crops to the drawn area so the strokes stay readable
+  static thumb(strokes, height = 104, whiteBg = false) {
+    const pts = strokes.flat(); if (!pts.length) return "";
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const lw = Math.max(5, SMALL[0] / 150), pad = lw * 3;
+    const x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
+    const bw = Math.max(Math.max(...xs) + pad - x0, 40), bh = Math.max(Math.max(...ys) + pad - y0, 40);
+    const scale = height / bh, c = document.createElement("canvas");
+    c.width = Math.ceil(bw * scale); c.height = height;
+    const moved = strokes.map(s => s.map(([x, y]) => [x - x0, y - y0]));
+    Pad.paint(c.getContext("2d"), moved, scale, Math.max(lw, (height / 15) / scale), whiteBg);
+    return c.toDataURL("image/png");
+  }
+}
+const SMALL = [800, 360];   // drawing size for one blank
+const LARGE = [1200, 400];  // drawing size for a [[...]] field
+
+/* ------------------------------------------------------------ views */
+let listTimer = null;
+window.addEventListener("hashchange", route);
+$("#back").onclick = () => { location.hash = "#/"; };
+$("#reload").onclick = () => route();
+route();
+
+function setHeader(title, showBack, parent) {
+  $("#title").textContent = title; $("#back").hidden = !showBack; $("#parentBadge").hidden = !parent;
+  document.title = title;
+}
+
+function route() {
+  clearInterval(listTimer);
+  const m = location.hash.match(/^#\/t\/(\d+)/);
+  if (m) showTest(+m[1]); else showList();
+}
+
+async function showList() {
+  const main = $("#main");
+  let data;
+  try { data = await api("/api/tests"); } catch { main.replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); return; }
+  setHeader("Moje úlohy", false, data.parent);
+  if (!data.tests.length) { main.replaceChildren(h("p", { class: "empty-state" }, "Zatiaľ tu nie sú žiadne úlohy. 🙂")); }
+  else main.replaceChildren(h("div", { class: "cards" }, data.tests.map(t => {
+    let pill;
+    if (!t.submitted) pill = h("span", { class: "pill new" }, localStorage.getItem("draft-" + t.id) ? "Rozpracované" : "Nové");
+    else if (t.summary) {
+      const total = t.summary.correct + t.summary.wrong + t.summary.manual + t.summary.empty;
+      pill = h("span", { class: "pill done" }, `✓ ${t.summary.correct} / ${total}` + (t.summary.manual ? ` · ${t.summary.manual} ?` : ""));
+    } else pill = h("span", { class: "pill done" }, "Odovzdané");
+    return h("button", { class: "card", onclick: () => { location.hash = "#/t/" + t.id; } },
+      h("span", { class: "t" }, h("b", {}, t.title), h("small", {}, fmtDate(t.created_at))), pill);
+  })));
+  listTimer = setInterval(() => { if (!location.hash.startsWith("#/t/")) showList(); }, 30000);
+}
+
+async function showTest(id) {
+  const main = $("#main");
+  let test;
+  try { test = await api("/api/tests/" + id); } catch { main.replaceChildren(h("p", { class: "empty-state" }, "Test sa nenašiel.")); return; }
+  setHeader(test.title, true, test.parent);
+  if (test.submission) return showResult(test);
+
+  const draftKey = "draft-" + id;
+  const answers = JSON.parse(localStorage.getItem(draftKey) || "{}");
+  const save = () => localStorage.setItem(draftKey, JSON.stringify(answers));
+  const fields = [];
+  const sheet = h("div", { class: "sheet" });
+
+  for (const line of test.lines) {
+    if (line.kind === "empty") { sheet.append(h("div", { class: "row empty" })); continue; }
+    let row = h("div", { class: "row " + line.kind });
+    for (const seg of line.segments) {
+      if (seg.t === "text") row.append(seg.text);
+      else if (seg.t === "blank") {
+        const el = h("button", { class: "blank", style: `min-width:${Math.max(64, seg.size * 30 + 24)}px` });
+        const paint = () => paintBlank(el, answers[seg.id]);
+        el.onclick = () => openAnswer(seg, line, answers, ans => {
+          if (ans) answers[seg.id] = ans; else delete answers[seg.id];
+          save(); paint();
+        });
+        paint(); row.append(el); fields.push(seg.id);
+      } else if (seg.t === "draw") {
+        if (row.childNodes.length) { sheet.append(row); row = h("div", { class: "row " + line.kind }); }
+        const canvas = h("canvas", { class: "pad" });
+        const strokes = answers[seg.id]?.strokes || [];
+        const box = h("div", { class: "drawfield" }, seg.label ? h("div", { class: "label" }, seg.label) : null,
+          h("div", { class: "pad-wrap" }, canvas));
+        sheet.append(box);
+        const pad = new Pad(canvas, ...LARGE, strokes, s => {
+          if (s.length) answers[seg.id] = { mode: "draw", strokes: s }; else delete answers[seg.id];
+          save();
+        });
+        box.append(h("div", { class: "pad-tools" },
+          h("button", { class: "btn", onclick: () => pad.undo() }, "↶ Späť"),
+          h("button", { class: "btn danger", onclick: () => pad.clear() }, "Zmazať")));
+        fields.push(seg.id);
+      }
+    }
+    if (row.childNodes.length) sheet.append(row);
+  }
+
+  const submit = h("button", { class: "btn primary big", onclick: async () => {
+    const missing = fields.filter(f => !answers[f]).length;
+    const ok = await confirmDialog(missing ? `Nevyplnil si ${missing} ${missing === 1 ? "políčko" : missing < 5 ? "políčka" : "políčok"}. Chceš test aj tak odovzdať?` : "Odovzdať test?");
+    if (!ok) return;
+    const payload = {};
+    for (const [fid, a] of Object.entries(answers)) {
+      if (a.mode === "draw") {
+        const isLarge = test.lines.some(l => l.segments.some(s => s.id === fid && s.t === "draw"));
+        payload[fid] = { mode: "draw", image: isLarge ? Pad.toPng(a.strokes, ...LARGE) : Pad.thumb(a.strokes, 200, true) };
+      } else payload[fid] = { mode: a.mode, value: a.value };
+    }
+    submit.disabled = true; submit.textContent = "Odosielam…";
+    try {
+      await api(`/api/tests/${id}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answers: payload }) });
+      localStorage.removeItem(draftKey);
+      toast("Odovzdané 👍"); showTest(id);
+    } catch { submit.disabled = false; submit.textContent = "Odovzdať"; toast("Nepodarilo sa odoslať. Skús znova."); }
+  } }, "Odovzdať");
+
+  main.replaceChildren(sheet, h("div", { class: "actions" }, submit));
+  window.scrollTo(0, 0);
+}
+
+function paintBlank(el, a) {
+  el.classList.toggle("filled", !!a);
+  if (!a) el.replaceChildren(" ");
+  else if (a.mode === "draw") el.replaceChildren(h("img", { src: Pad.thumb(a.strokes), alt: "" }));
+  else el.replaceChildren(a.value);
+}
+
+/* answer panel: buttons / keyboard / finger */
+function openAnswer(seg, line, answers, done) {
+  const cur = answers[seg.id];
+  const ctx = h("div", { class: "ctx" }, line.segments.map(s =>
+    s.t === "text" ? s.text : s.id === seg.id ? h("span", { class: "here" }, "?") : h("span", {}, "…")));
+  const modes = [];
+  if (seg.choices) modes.push(["choice", "Vyber"]);
+  modes.push(["draw", "✍️ Píš prstom"], ["text", "⌨️ Klávesnica"]);
+  let mode = cur?.mode && modes.some(m => m[0] === cur.mode) ? cur.mode : modes[0][0];
+
+  const tabs = h("div", { class: "tabs" });
+  const body = h("div");
+  let pad = null, input = null;
+  const strokes = cur?.mode === "draw" ? cur.strokes.map(s => s.slice()) : [];
+  const close = () => { pad?.ro.disconnect(); ov.remove(); };
+
+  function renderMode() {
+    tabs.replaceChildren(...modes.map(([m, label]) =>
+      h("button", { class: m === mode ? "on" : "", onclick: () => { mode = m; renderMode(); } }, label)));
+    pad?.ro.disconnect(); pad = null; input = null;
+    if (mode === "choice") {
+      body.replaceChildren(h("div", { class: "choices" }, seg.choices.map(c =>
+        h("button", { class: cur?.mode === "choice" && cur.value === c ? "on" : "",
+          onclick: () => { close(); done({ mode: "choice", value: c }); } }, c))));
+    } else if (mode === "text") {
+      const numeric = /[0-9·×*:=+\-]/.test(line.segments.filter(s => s.t === "text").map(s => s.text).join(""));
+      input = h("input", { type: "text", inputmode: numeric ? "decimal" : "text", autocomplete: "off",
+        autocapitalize: "off", spellcheck: "false", value: cur?.mode !== "draw" ? (cur?.value || "") : "" });
+      input.addEventListener("keydown", e => { if (e.key === "Enter") finish(); });
+      body.replaceChildren(input); setTimeout(() => input.focus(), 50);
+    } else {
+      const canvas = h("canvas", { class: "pad" });
+      body.replaceChildren(canvas, h("div", { class: "pad-tools" },
+        h("button", { class: "btn", onclick: () => pad.undo() }, "↶ Späť"),
+        h("button", { class: "btn danger", onclick: () => pad.clear() }, "Zmazať")));
+      pad = new Pad(canvas, ...SMALL, strokes);
+    }
+  }
+  function finish() {
+    if (mode === "text") { const v = input.value.trim(); close(); done(v ? { mode: "text", value: v } : null); }
+    else if (mode === "draw") { close(); done(strokes.length ? { mode: "draw", strokes } : null); }
+    else close();
+  }
+  const ov = h("div", { class: "overlay", onclick: e => { if (e.target === ov) close(); } },
+    h("div", { class: "panel" }, ctx, tabs, body,
+      h("div", { class: "panel-actions" },
+        h("button", { class: "btn danger", onclick: () => { close(); done(null); } }, "Vymazať odpoveď"),
+        h("button", { class: "btn primary big", onclick: finish }, "Hotovo"))));
+  document.body.append(ov);
+  renderMode();
+}
+
+function confirmDialog(text) {
+  return new Promise(res => {
+    const ov = h("div", { class: "overlay center" }, h("div", { class: "dialog" }, h("p", {}, text),
+      h("div", { class: "actions", style: "justify-content:center;margin:0" },
+        h("button", { class: "btn big", onclick: () => { ov.remove(); res(false); } }, "Ešte nie"),
+        h("button", { class: "btn primary big", onclick: () => { ov.remove(); res(true); } }, "Áno"))));
+    document.body.append(ov);
+  });
+}
+
+/* ------------------------------------------------------------ results */
+function showResult(test) {
+  const sub = test.submission, f = sub.fields, key = sub.key;
+  const img = fid => h("img", { src: `/api/tests/${test.id}/img/${fid}${QS}`, alt: "" });
+  const sheet = h("div", { class: "sheet" });
+  for (const line of test.lines) {
+    if (line.kind === "empty") { sheet.append(h("div", { class: "row empty" })); continue; }
+    let row = h("div", { class: "row " + line.kind });
+    for (const seg of line.segments) {
+      const a = sub.answers[seg.id];
+      if (seg.t === "text") row.append(seg.text);
+      else if (seg.t === "blank") {
+        const st = f ? f[seg.id] : (a ? "" : "empty");
+        const cls = { correct: "correct", wrong: "wrong", manual: "manual", empty: "empty-ans" }[st] || "filled";
+        const content = !a ? " " : a.mode === "draw" ? img(seg.id) : a.value;
+        row.append(h("span", { class: "blank " + cls }, content));
+        if (key && (st === "wrong" || st === "empty" || st === "manual") && key[seg.id]?.length) row.append(h("span", { class: "key" }, key[seg.id][0]));
+      } else if (seg.t === "draw") {
+        if (row.childNodes.length) { sheet.append(row); row = h("div", { class: "row " + line.kind }); }
+        sheet.append(h("div", { class: "drawfield" + (f ? " manual" : "") }, seg.label ? h("div", { class: "label" }, seg.label) : null,
+          a ? img(seg.id) : h("div", { class: "label" }, "(nevyplnené)")));
+      }
+    }
+    if (row.childNodes.length) sheet.append(row);
+  }
+  let summary;
+  if (f) {
+    const vals = Object.values(f);
+    const c = vals.filter(s => s === "correct").length, w = vals.filter(s => s === "wrong").length;
+    const m = vals.filter(s => s === "manual").length;
+    summary = h("div", { class: "summary ok" }, `Správne ${c} z ${vals.length}` + (c === vals.length ? " 🎉" : ""),
+      h("small", {}, [w ? `Nesprávne: ${w}. ` : "", m ? `Na kontrolu: ${m} (písané prstom, skontroluje rodič). ` : "", `Odovzdané ${fmtDate(sub.created_at)}.`].join("")));
+  } else summary = h("div", { class: "summary neutral" }, "Odovzdané 👍", h("small", {}, `Rodič test skontroluje. Odovzdané ${fmtDate(sub.created_at)}.`));
+  $("#main").replaceChildren(summary, sheet, h("div", { class: "actions" },
+    h("button", { class: "btn big", onclick: () => { location.hash = "#/"; } }, "Späť na úlohy")));
+  window.scrollTo(0, 0);
+}
+</script>
+</body>
+</html>

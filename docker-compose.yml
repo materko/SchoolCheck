@@ -1,0 +1,16 @@
+# - Start: docker compose up -d --build
+# - Put APP_TOKEN in the .env file next to this file.
+services:
+  skolske-ulohy:
+    build: .
+    container_name: skolske-ulohy
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      APP_TOKEN: ${APP_TOKEN:?APP_TOKEN chýba v súbore .env}
+    volumes:
+      - ulohy-data:/data
+
+volumes:
+  ulohy-data:
