@@ -73,12 +73,17 @@ const sumText = c => c ? `✓ ${c.correct} ✗ ${c.wrong} ? ${c.manual} – ${c.
 function fail(e) { toast("Chyba: " + e.message); }
 
 window.addEventListener("hashchange", route);
+// The task lists reload on their own; route() stops it when another page opens.
+const LIST_REFRESH_MS = 15000;
+let listPoll = null;
+function stopListPoll() { if (listPoll) { clearInterval(listPoll.timer); document.removeEventListener("visibilitychange", listPoll.onVisible); listPoll = null; } }
 (async () => {
   try { ME = await api("/api/admin/me"); $("#user").textContent = "👤 " + ME.user; } catch (e) { $("#main").textContent = e.message; return; }
   route();
 })();
 
 function route() {
+  stopListPoll();
   const hsh = location.hash || "#/";
   const nav = hsh.startsWith("#/t/") ? "" : hsh.startsWith("#/all") ? "all" : hsh.startsWith("#/new") ? "new"
     : hsh.startsWith("#/students") ? "students" : "review";
@@ -110,11 +115,16 @@ async function showTests(onlyReview) {
     try { const r = await post("/api/admin/tests/delete", { ids: [...picked] }); toast(`Zmazané: ${r.deleted}`); } catch (e) { return fail(e); }
     load();
   }
-  async function load() {
+  let shown = null;
+  async function load(silent = false) {
     const q = new URLSearchParams();
     if (onlyReview) q.set("status", "submitted");
     else { if (fStudent.value) q.set("student", fStudent.value); if (fStatus.value) q.set("status", fStatus.value); }
-    let data; try { data = await api("/api/admin/tests?" + q); } catch (e) { return fail(e); }
+    let data; try { data = await api("/api/admin/tests?" + q); } catch (e) { return silent ? undefined : fail(e); }
+    // A silent reload keeps the table as it is when nothing changed or rows are picked for deleting.
+    const sig = JSON.stringify(data.tests);
+    if (silent && (sig === shown || picked.size)) return;
+    shown = sig;
     picked.clear(); paintDel();
     if (!data.tests.length) return table.replaceChildren(h("p", { class: "empty-state" }, onlyReview ? "Nič nečaká na kontrolu. 🙂" : "Žiadne úlohy."));
     const boxes = data.tests.map(t => h("input", { type: "checkbox", title: "vybrať", onclick: stop,
@@ -128,10 +138,14 @@ async function showTests(onlyReview) {
         h("td", {}, t.id), h("td", {}, t.student_name), h("td", {}, t.title), h("td", {}, pill(t.status)),
         h("td", {}, t.attempts), h("td", {}, sumText(t.summary)), h("td", { class: "muted" }, fmtDate(t.updated_at))))));
   }
-  fStudent.onchange = fStatus.onchange = load;
+  fStudent.onchange = fStatus.onchange = () => load();
   main.replaceChildren(h("h2", {}, onlyReview ? "Na kontrolu" : "Všetky úlohy"),
     h("div", { class: "bar" }, onlyReview ? null : [fStudent, fStatus], delBtn), table);
   load();
+  stopListPoll();
+  const tick = () => { if (document.visibilityState === "visible" && table.isConnected) load(true); };
+  listPoll = { timer: setInterval(tick, LIST_REFRESH_MS), onVisible: tick };
+  document.addEventListener("visibilitychange", tick);
 }
 
 /* ------------------------------------------------------------ test detail and review */
