@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS reviews (
     reviewer TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS tests_student ON tests(student_id, status);
 """
 
@@ -116,6 +120,21 @@ def _hash(token: str) -> str:
 
 def _now() -> float:
     return time.time()
+
+
+# ---------------------------------------------------------------- settings
+
+def get_setting(key: str) -> str | None:
+    """None = the admin never saved the key (the caller then uses its default)."""
+    with closing(db()) as conn:
+        r = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return r["value"] if r else None
+
+
+def set_setting(key: str, value: str) -> None:
+    with closing(db()) as conn, conn:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
 
 # ---------------------------------------------------------------- students

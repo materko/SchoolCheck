@@ -548,6 +548,26 @@ async def admin_me(request: Request) -> Response:
 @route("/api/admin/students", ["GET", "POST"], "admin")
 async def admin_students(request: Request) -> Response:
     if request.method == "POST":
+@route("/api/admin/settings", ["GET", "PUT"], "admin")
+async def admin_settings(request: Request) -> Response:
+    if request.method == "PUT":
+        body = await read_json(request)
+        store.set_setting("notify_url", events.check_url(str(body.get("notify_url") or "")))
+    url, source = events.notify_url()
+    return JSONResponse({"notify_url": url, "notify_source": source, "notify_token": bool(events.NOTIFY_TOKEN)})
+
+
+@route("/api/admin/settings/test", ["POST"], "admin")
+async def admin_settings_test(request: Request) -> Response:
+    url, _ = events.notify_url()
+    if not url:
+        raise store.StoreError("adresa pre notifikácie nie je nastavená")
+    err = await asyncio.to_thread(events.send_test, url)
+    if err:
+        raise store.StoreError("správa sa neodoslala: " + err)
+    return JSONResponse({"ok": True})
+
+
         body = await read_json(request)
         return JSONResponse(store.create_student(str(body.get("name") or "")))
     students = store.list_students(include_archived=True)
@@ -700,8 +720,9 @@ def main() -> None:
         log.warning("DEV_ADMIN_USER je nastavený: /admin je otvorený bez Authelia. Iba pre vývoj!")
     store.init(DATA_DIR)
     store.listeners.append(events.on_change)
-    if events.NOTIFY_URL:
-        log.info("Notifikácie o odovzdaní idú na NOTIFY_URL.")
+    _, source = events.notify_url()
+    log.info({"admin": "Notifikácie o odovzdaní: adresa z admina (Nastavenia).",
+              "env": "Notifikácie o odovzdaní: adresa z NOTIFY_URL."}.get(source, "Notifikácie o odovzdaní sú vypnuté."))
     app = mcp.streamable_http_app()
     # The tablet keeps a stream open; without a limit uvicorn waits for it at stop and Docker kills it.
     uvicorn.run(Guard(app), host="0.0.0.0", port=PORT, log_level="info", timeout_graceful_shutdown=3)

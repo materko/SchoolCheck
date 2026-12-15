@@ -1,6 +1,7 @@
 """
 - Hub sends a change of a test to the open tablets of the student and to the open admin pages (Server-Sent Events).
 - notify_submitted() sends a push message to the phone when a student hands in a test (for example ntfy).
+- The admin page Nastavenia saves the address in the database; it wins over NOTIFY_URL from the environment.
 - store.listeners calls on_change() after every change; it can run in the event loop or in a thread.
 """
 from __future__ import annotations
@@ -14,10 +15,12 @@ import urllib.parse
 import urllib.request
 
 import markup
+import store
 
 log = logging.getLogger("schoolcheck")
 
 # NOTIFY_URL: for example https://ntfy.sh/<secret-topic>. Empty = no push message.
+# It is only the default: the address saved in the admin (setting notify_url) wins, even an empty one.
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "").strip()
 # NOTIFY_TOKEN: optional access token for your own ntfy server (header Authorization: Bearer).
 NOTIFY_TOKEN = os.environ.get("NOTIFY_TOKEN", "").strip()
@@ -75,7 +78,23 @@ def sse(event: dict) -> bytes:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
 
 
-def _post(url: str, body: str, title: str, click: str) -> None:
+def notify_url() -> tuple[str, str]:
+    """(address, source): source is admin, env or empty string when nothing is set."""
+    saved = store.get_setting("notify_url")
+    if saved is not None:
+        return saved, "admin" if saved else ""
+    return NOTIFY_URL, "env" if NOTIFY_URL else ""
+
+
+def check_url(url: str) -> str:
+    url = url.strip()
+    if url and (not urllib.parse.urlsplit(url).netloc or not url.startswith(("https://", "http://"))):
+        raise store.StoreError("adresa musí začínať https:// (napríklad https://ntfy.sh/moja-tema)")
+    return url
+
+
+def _post(url: str, body: str, title: str, click: str) -> str | None:
+    """Send one message. Return None, or the error text."""
     params = {"title": title, "tags": "pencil"}
     if click:
         params["click"] = click
@@ -89,10 +108,18 @@ def _post(url: str, body: str, title: str, click: str) -> None:
             r.read(1024)
     except Exception as e:
         log.warning("notifikácia sa neodoslala: %s", e)
+        return str(e)
+    return None
+
+
+def send_test(url: str) -> str | None:
+    click = f"{PUBLIC_URL}/admin#/settings" if PUBLIC_URL else ""
+    return _post(url, "Skúšobná správa. Takto príde správa, keď žiak odovzdá úlohu.", "SchoolCheck: test", click)
 
 
 def notify_submitted(test: dict) -> None:
-    if not NOTIFY_URL:
+    url, _ = notify_url()
+    if not url:
         return
     c = markup.counts(test.get("fields") or {})
     n = test.get("attempt_n") or 1
@@ -100,7 +127,7 @@ def notify_submitted(test: dict) -> None:
             f"správne {c['correct']}, nesprávne {c['wrong']}, na kontrolu {c['manual']}, nevyplnené {c['empty']}")
     click = f"{PUBLIC_URL}/admin#/t/{test['id']}" if PUBLIC_URL else ""
     # never block the request of the tablet
-    threading.Thread(target=_post, args=(NOTIFY_URL, body, "SchoolCheck: odovzdaná úloha", click),
+    threading.Thread(target=_post, args=(url, body, "SchoolCheck: odovzdaná úloha", click),
                      daemon=True).start()
 
 

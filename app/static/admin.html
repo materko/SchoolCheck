@@ -39,6 +39,12 @@
   .dev { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 3px 0; }
   .student { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
   .student .name { font-size: 18px; font-weight: 700; min-width: 160px; }
+  .settings { max-width: 760px; }
+  .settings input[type=text] { flex: 1; min-width: 260px; font-family: ui-monospace, Consolas, monospace; }
+  .settings dl { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: center; margin: 10px 0; }
+  .settings dt { color: var(--muted); font-size: 14px; }
+  .settings dd { margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: 15px; word-break: break-all; }
+  .settings ol { padding-left: 20px; line-height: 1.6; }
 </style>
 </head>
 <body class="compact">
@@ -48,6 +54,7 @@
   <a href="#/all" data-nav="all">Všetky úlohy</a>
   <a href="#/new" data-nav="new">Nová úloha</a>
   <a href="#/students" data-nav="students">Žiaci a tablety</a>
+  <a href="#/settings" data-nav="settings">Nastavenia</a>
   <span class="user" id="user"></span>
 </header>
 <main id="main"></main>
@@ -71,6 +78,16 @@ const imageUrl = ref => Promise.resolve("/api/admin/images/" + encodeURIComponen
 const pill = s => h("span", { class: "pill " + s }, STATUS_SK[s]);
 const sumText = c => c ? `✓ ${c.correct} ✗ ${c.wrong} ? ${c.manual} – ${c.empty} / ${c.total}` : "";
 function fail(e) { toast("Chyba: " + e.message); }
+// navigator.clipboard works only over https or on localhost; the fallback covers the rest.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = h("textarea", { style: "position:fixed;opacity:0" }); ta.value = text; document.body.append(ta);
+    ta.select(); const ok = document.execCommand("copy"); ta.remove();
+    if (!ok) return toast("Nepodarilo sa skopírovať – označ text a skopíruj ho ručne.");
+  }
+  toast("Skopírované");
+}
 
 window.addEventListener("hashchange", route);
 
@@ -110,13 +127,14 @@ function route() {
   listReload = null;
   const hsh = location.hash || "#/";
   const nav = hsh.startsWith("#/t/") ? "" : hsh.startsWith("#/all") ? "all" : hsh.startsWith("#/new") ? "new"
-    : hsh.startsWith("#/students") ? "students" : "review";
+    : hsh.startsWith("#/students") ? "students" : hsh.startsWith("#/settings") ? "settings" : "review";
   document.querySelectorAll("header a").forEach(a => a.classList.toggle("on", a.dataset.nav === nav));
   const m = hsh.match(/^#\/t\/(\d+)/);
   if (m) return showTest(+m[1]);
   if (nav === "all") return showTests(false);
   if (nav === "new") return showNew();
   if (nav === "students") return showStudents();
+  if (nav === "settings") return showSettings();
   return showTests(true);
 }
 
@@ -365,6 +383,64 @@ async function showStudents() {
 async function pairDialog(s) {
   let p; try { p = await post(`/api/admin/students/${s.id}/pair`, {}); } catch (e) { return fail(e); }
   const link = `${location.origin}/#pair=${p.code}`;
+/* ------------------------------------------------------------ settings */
+async function showSettings() {
+  let cfg; try { cfg = await api("/api/admin/settings"); } catch (e) { $("#main").textContent = e.message; return; }
+  const url = h("input", { type: "text", spellcheck: "false", placeholder: "https://ntfy.sh/tajna-tema", value: cfg.notify_url });
+  const facts = h("dl"), state = h("p", { class: "muted" });
+  const save = h("button", { class: "btn primary" }, "Uložiť");
+  const test = h("button", { class: "btn" }, "Poslať skúšobnú správu");
+  const parts = u => { try { const x = new URL(u); return { server: x.origin, topic: x.pathname.replace(/^\/+|\/+$/g, "") }; } catch { return null; } };
+  function paint() {
+    const dirty = url.value.trim() !== cfg.notify_url;
+    save.disabled = !dirty; test.disabled = dirty || !cfg.notify_url;
+    const p = parts(cfg.notify_url);
+    facts.replaceChildren(...(cfg.notify_url ? [
+      h("dt", {}, "Adresa"), h("dd", {}, cfg.notify_url), h("button", { class: "btn", onclick: () => copyText(cfg.notify_url) }, "Kopírovať"),
+      p && h("dt", {}, "Téma"), p && h("dd", {}, p.topic), p && h("button", { class: "btn", onclick: () => copyText(p.topic) }, "Kopírovať"),
+      p && h("dt", {}, "Server"), p && h("dd", {}, p.server), p && h("button", { class: "btn", onclick: () => copyText(p.server) }, "Kopírovať"),
+    ].filter(Boolean) : []));
+    state.textContent = dirty ? "Zmena nie je uložená." : !cfg.notify_url ? "Notifikácie sú vypnuté."
+      : cfg.notify_source === "env" ? "Adresa je zo súboru .env (NOTIFY_URL). Uložením ju tu prepíšeš."
+      : "Notifikácie sú zapnuté." + (cfg.notify_token ? " Server posiela aj prístupový token (NOTIFY_TOKEN)." : "");
+  }
+  async function store(value) {
+    try { cfg = await post("/api/admin/settings", { notify_url: value }, "PUT"); url.value = cfg.notify_url; toast("Uložené"); } catch (e) { fail(e); }
+    paint();
+  }
+  url.oninput = paint;
+  url.addEventListener("keydown", e => { if (e.key === "Enter" && !save.disabled) save.click(); });
+  save.onclick = () => store(url.value.trim());
+  test.onclick = async () => {
+    test.disabled = true;
+    try { await post("/api/admin/settings/test", {}); toast("Skúšobná správa odišla – pozri mobil."); } catch (e) { fail(e); }
+    paint();
+  };
+  const fresh = () => {
+    const rnd = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
+    url.value = `${parts(url.value)?.server || "https://ntfy.sh"}/schoolcheck-${rnd}`; paint(); url.focus();
+  };
+  const off = async () => {
+    if (await confirmDialog("Vypnúť notifikácie o odovzdaní?", "Vypnúť", "Nie")) store("");
+  };
+  $("#main").replaceChildren(h("h2", {}, "Nastavenia"),
+    h("div", { class: "box settings" },
+      h("h3", { style: "margin-top:0" }, "Notifikácia o odovzdaní (ntfy)"),
+      h("p", { class: "muted" }, "Keď žiak odovzdá úlohu, príde do mobilu správa s menom žiaka, názvom úlohy a výsledkom. Ťuknutím na ňu sa otvorí úloha v admine."),
+      facts, state,
+      h("div", { class: "bar" }, url),
+      h("div", { class: "bar" }, save, h("button", { class: "btn", onclick: fresh }, "Nová tajná téma"), test,
+        h("button", { class: "btn danger", onclick: off }, "Vypnúť")),
+      h("details", {}, h("summary", {}, "Ako nastaviť mobil"),
+        h("ol", {},
+          h("li", {}, "Nainštaluj aplikáciu ntfy (Google Play, App Store alebo F-Droid)."),
+          h("li", {}, "Klikni na Nová tajná téma a potom na Uložiť."),
+          h("li", {}, "V aplikácii ťukni na + a zadaj tému. Ak server nie je https://ntfy.sh, zapni „Použiť iný server“ a zadaj server."),
+          h("li", {}, "Klikni na Poslať skúšobnú správu a pozri, či prišla do mobilu.")),
+        h("p", { class: "muted" }, "Kto pozná tému, číta správy. Preto má téma náhodný názov. Verejný server ntfy.sh vidí text správ."))));
+  paint();
+}
+
   const left = h("div", { class: "muted" });
   const ov = h("div", { class: "overlay center" }, h("div", { class: "dialog" },
     h("p", {}, `Tablet pre žiaka ${s.name}: otvor na tablete ${location.origin} a zadaj kód`),
@@ -372,7 +448,7 @@ async function pairDialog(s) {
     h("p", { class: "muted" }, "alebo otvor na tablete odkaz: ", h("br"), h("a", { href: link, target: "_blank" }, link)),
     left,
     h("div", { class: "actions", style: "justify-content:center" },
-      h("button", { class: "btn", onclick: () => navigator.clipboard?.writeText(link).then(() => toast("Skopírované")) }, "Kopírovať odkaz"),
+      h("button", { class: "btn", onclick: () => copyText(link) }, "Kopírovať odkaz"),
       h("button", { class: "btn primary", onclick: () => { clearInterval(tm); ov.remove(); showStudents(); } }, "Zavrieť"))));
   const tick = () => { const sec = Math.max(0, Math.round(p.expires_at - Date.now() / 1000)); left.textContent = sec ? `Kód platí ešte ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : "Kód už neplatí."; };
   const tm = setInterval(tick, 1000); tick();

@@ -34,7 +34,7 @@ Každé odovzdanie je nový pokus. História pokusov a kontrol ostane uložená.
    # voliteľné:
    # ADMIN_USERS=meno1,meno2      (prázdne = každý, koho Authelia pustí)
    # DATA_PATH=/cesta/na/data     (predvolene Docker volume schoolcheck-data; adresár musí patriť uid 1000)
-   # NOTIFY_URL=https://ntfy.sh/<tajný-názov>   (správa do mobilu, keď žiak odovzdá úlohu)
+   # NOTIFY_URL=https://ntfy.sh/<tajný-názov>   (predvolená adresa notifikácií; v admine → Nastavenia ju prepíšeš)
    # NOTIFY_TOKEN=<token>          (iba pre vlastný ntfy server s prístupom cez token)
    ```
 
@@ -73,10 +73,13 @@ Zoznam úloh sa obnoví sám, keď príde nová úloha alebo kontrola. Server po
 
 ## Notifikácia o odovzdaní
 
-Keď žiak odovzdá úlohu, server pošle krátku správu na `NOTIFY_URL`: meno žiaka, názov úlohy a počty správnych, nesprávnych a ručne kontrolovaných políčok. Ťuknutím na správu sa otvorí úloha v admine.
+Keď žiak odovzdá úlohu, server pošle krátku správu na adresu ntfy: meno žiaka, názov úlohy a počty správnych, nesprávnych a ručne kontrolovaných políčok. Ťuknutím na správu sa otvorí úloha v admine.
 
-1. Do mobilu nainštaluj aplikáciu ntfy a prihlás sa na odber témy s ťažko uhádnuteľným názvom.
-2. Do `.env` pridaj `NOTIFY_URL=https://ntfy.sh/<ten-istý-názov>` a spusti `docker compose up -d`.
+1. V admine otvor **Nastavenia**, klikni na **Nová tajná téma** a **Uložiť**.
+2. Do mobilu nainštaluj aplikáciu ntfy a prihlás sa na odber témy. Tému aj adresu skopíruješ tlačidlom v Nastaveniach.
+3. Klikni na **Poslať skúšobnú správu**.
+
+Adresa z admina sa ukladá do databázy a má prednosť pred `NOTIFY_URL` v `.env`. `NOTIFY_URL` platí, kým adresu v admine neuložíš.
 
 Kto pozná názov témy, číta správy. Pre vlastný ntfy server s prístupom cez token nastav aj `NOTIFY_TOKEN`. Server posiela text metódou POST a parametre `title`, `tags` a `click` v URL, takže funguje aj s iným webhookom.
 
