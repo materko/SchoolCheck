@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from typing import Callable
 
 import images
 import markup
@@ -292,6 +294,23 @@ def resolve_images(content: str, named: dict[str, str] | None = None) -> str:
 
 # ---------------------------------------------------------------- tests
 
+# ---------------------------------------------------------------- change listeners
+
+# Called after a test changes: fn(kind, test). kind: created | submitted | reviewed | deleted.
+# The server sends the change to the tablet and the notification from here.
+listeners: list[Callable[[str, dict], None]] = []
+
+
+def _emit(kind: str, test: dict | None) -> None:
+    if not test:
+        return
+    for fn in listeners:
+        try:
+            fn(kind, test)
+        except Exception:  # a broken listener must not break the change itself
+            logging.getLogger("schoolcheck").exception("listener %s zlyhal", kind)
+
+
 def create_test(student_id: int, title: str, content: str, show_results: bool = True,
                 named_images: dict[str, str] | None = None) -> dict:
     if not get_student(student_id):
@@ -308,7 +327,9 @@ def create_test(student_id: int, title: str, content: str, show_results: bool = 
             "INSERT INTO tests (student_id, title, content, show_results, status, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, 'assigned', ?, ?)",
             (student_id, (title or "").strip()[:120] or "Úloha", content, 1 if show_results else 0, now, now))
-    return get_test(cur.lastrowid)
+    t = get_test(cur.lastrowid)
+    _emit("created", t)
+    return t
 
 
 def get_test(test_id: int) -> dict | None:
@@ -335,8 +356,12 @@ def list_tests(student_id: int | None = None, status: str | None = None) -> list
 
 
 def delete_test(test_id: int) -> bool:
+    t = get_test(test_id)
     with closing(db()) as conn, conn:
-        return conn.execute("DELETE FROM tests WHERE id = ?", (test_id,)).rowcount > 0
+        ok = conn.execute("DELETE FROM tests WHERE id = ?", (test_id,)).rowcount > 0
+    if ok:
+        _emit("deleted", t)
+    return ok
 
 
 # ---------------------------------------------------------------- attempts and reviews
@@ -361,6 +386,7 @@ def submit(test_id: int, answers: dict, pngs: dict[str, bytes]) -> int:
         attempt_id = cur.lastrowid
         conn.executemany("INSERT INTO drawings (attempt_id, field_id, png) VALUES (?, ?, ?)",
                          [(attempt_id, fid, png) for fid, png in pngs.items()])
+    _emit("submitted", {**t, "status": "submitted", "attempt_n": attempt_n, "fields": grading["fields"]})
     return attempt_id
 
 
@@ -436,4 +462,6 @@ def review(test_id: int, decision: str, feedback: str, marks: dict, reviewer: st
                      (a["id"], decision, (feedback or "").strip()[:2000], json.dumps(clean, ensure_ascii=False),
                       reviewer[:60], now))
         conn.execute("UPDATE tests SET status = ?, updated_at = ? WHERE id = ?", (decision, now, test_id))
-    return get_test(test_id)
+    t = get_test(test_id)
+    _emit("reviewed", t)
+    return t

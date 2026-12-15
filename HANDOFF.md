@@ -76,3 +76,17 @@ Politika session zakázala zápis do `.env*` a `.mcp.json`. Obsah týchto súbor
 | Ťahy prsta sa ukladajú s pokusom | Vrátená úloha sa v tablete predvyplní aj s kresbou |
 
 Stav: smoke test a UI test (tablet 768×1024, admin 1280×900) v headless Chromium prešli. Docker image nie je zostavený a na skutočnom tablete aplikácia ešte nebežala.
+
+## 9. Živé obnovenie a notifikácie (2026-12-15)
+
+| Rozhodnutie | Dôvod |
+|---|---|
+| `store.listeners` dostanú každú zmenu úlohy (created, submitted, reviewed, deleted) | Jedno miesto pre MCP aj admin |
+| Tablet číta `/api/device/events` (SSE) cez `fetch`, nie `EventSource` | `EventSource` nevie poslať hlavičku `Authorization`; token nejde do URL |
+| Ping každých 25 s, tablet sa pripojí znova po 70 s ticha a pri zobudení | Spojenie spiaceho tabletu môže odumrieť bez chyby |
+| Pri vypĺňaní úlohy sa obrazovka neprekreslí | Dieťaťu nič nezmizne pod rukou |
+| Zoznam sa navyše obnoví časovačom (120 s so spojením, 20 s bez neho) | Poistka, keď spojenie nefunguje |
+| Notifikácia o odovzdaní: POST na `NOTIFY_URL` (ntfy) v samostatnom vlákne | Odovzdanie v tablete nečaká na notifikáciu |
+| Oprava: `showList()` pridával nový `setInterval` pri každom volaní | Časovačov pribúdalo dvojnásobne, neskoro načítaný zoznam prekreslil otvorenú úlohu |
+
+MCP klient (Claude Code) nedostane správu sám od seba. O odovzdaní sa dozvie rodič z notifikácie a potom požiada Claude o kontrolu.

@@ -34,6 +34,8 @@ Každé odovzdanie je nový pokus. História pokusov a kontrol ostane uložená.
    # voliteľné:
    # ADMIN_USERS=meno1,meno2      (prázdne = každý, koho Authelia pustí)
    # DATA_PATH=/cesta/na/data     (predvolene Docker volume schoolcheck-data; adresár musí patriť uid 1000)
+   # NOTIFY_URL=https://ntfy.sh/<tajný-názov>   (správa do mobilu, keď žiak odovzdá úlohu)
+   # NOTIFY_TOKEN=<token>          (iba pre vlastný ntfy server s prístupom cez token)
    ```
 
 3. Spusti `docker compose up -d --build`.
@@ -66,6 +68,17 @@ Bezpečnosť:
 3. V menu Chrome vyber „Pridať na plochu“.
 
 Rozpracovaná úloha ostane uložená v tablete. Žiak ju môže dokončiť neskôr.
+
+Zoznam úloh sa obnoví sám, keď príde nová úloha alebo kontrola. Server posiela zmeny do tabletu cez `/api/device/events` (Server-Sent Events). Keď spojenie vypadne, tablet sa pripojí znova a zoznam načíta. Pri zobudení tabletu sa zoznam tiež obnoví.
+
+## Notifikácia o odovzdaní
+
+Keď žiak odovzdá úlohu, server pošle krátku správu na `NOTIFY_URL`: meno žiaka, názov úlohy a počty správnych, nesprávnych a ručne kontrolovaných políčok. Ťuknutím na správu sa otvorí úloha v admine.
+
+1. Do mobilu nainštaluj aplikáciu ntfy a prihlás sa na odber témy s ťažko uhádnuteľným názvom.
+2. Do `.env` pridaj `NOTIFY_URL=https://ntfy.sh/<ten-istý-názov>` a spusti `docker compose up -d`.
+
+Kto pozná názov témy, číta správy. Pre vlastný ntfy server s prístupom cez token nastav aj `NOTIFY_TOKEN`. Server posiela text metódou POST a parametre `title`, `tags` a `click` v URL, takže funguje aj s iným webhookom.
 
 ## Pripojenie ku Claude Code
 

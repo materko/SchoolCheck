@@ -54,14 +54,16 @@ const TOKEN_KEY = "sc-token";
 let token = localStorage.getItem(TOKEN_KEY);
 let listTimer = null;
 let navId = 0;  // incremented on every navigation; an older async render is not drawn
+let view = "";  // list | fill | result: what the screen shows now
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
-  if (r.status === 401) { localStorage.removeItem(TOKEN_KEY); token = null; showPair(); throw new Error("unpaired"); }
+  if (r.status === 401) { unpaired(); throw new Error("unpaired"); }
   if (!r.ok) { let msg = ""; try { msg = (await r.json()).error; } catch {} throw new Error(msg || "HTTP " + r.status); }
   return r;
 }
 const getJson = p => api(p).then(r => r.json());
+function unpaired() { localStorage.removeItem(TOKEN_KEY); token = null; stopLive(); showPair(); }
 const blobs = new Map();
 function authUrl(path) {
   if (!blobs.has(path)) blobs.set(path, api(path).then(r => r.blob()).then(b => URL.createObjectURL(b))
@@ -86,11 +88,68 @@ async function start() {
   catch { if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); $("#reload").onclick = start; return; }
   $("#reload").onclick = () => route();
   route();
+  live();
 }
+
+/* ------------------------------------------------------------ live updates
+   The server sends a line for every change of a test of this student (Server-Sent Events).
+   EventSource cannot send the Authorization header, so fetch reads the stream.
+   The list then reloads at once; a timer reloads it only as a safety net. */
+let liveCtl = null, liveRetry = 0, liveLast = 0, liveHellos = 0;
+
+function stopLive() { const c = liveCtl; liveCtl = null; if (c) c.abort(); }
+
+async function live() {
+  if (liveCtl || !token) return;
+  const ctl = liveCtl = new AbortController();
+  try {
+    const r = await fetch("/api/device/events", { headers: { Authorization: "Bearer " + token }, signal: ctl.signal, cache: "no-store" });
+    if (r.status === 401) { if (liveCtl === ctl) unpaired(); return; }
+    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+    const rd = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      liveLast = Date.now();
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const data = buf.slice(0, i).split("\n").filter(l => l.startsWith("data:")).map(l => l.slice(5)).join("\n");
+        buf = buf.slice(i + 2);
+        if (data) try { onLive(JSON.parse(data)); } catch (e) { console.warn(e); }
+      }
+    }
+  } catch (e) { /* network error or abort: retry below */ }
+  if (liveCtl !== ctl) return;  // stopped on purpose
+  liveCtl = null;
+  setTimeout(live, Math.min(30000, 1000 * 2 ** liveRetry++));
+}
+
+function onLive(ev) {
+  if (ev.kind === "hello") {
+    liveRetry = 0;
+    // after a reconnect a change may have been missed: reload, but never under the hands of a writing child
+    if (liveHellos++ && view !== "fill") route();
+    return;
+  }
+  if (view === "list") return route();
+  const m = location.hash.match(/^#\/t\/(\d+)/);
+  if (!m || +m[1] !== ev.id) return;
+  if (ev.kind === "deleted") { toast("Táto úloha bola zmazaná."); go("#/"); }
+  else if (ev.kind === "reviewed") { toast(ev.status === "approved" ? "Úloha je skontrolovaná ✓" : "Úloha sa vrátila na opravu"); route(); }
+}
+
+// a stream of a sleeping tablet can die without an error: the server pings every 25 s
+setInterval(() => { if (liveCtl && liveLast && Date.now() - liveLast > 70000) { stopLive(); live(); } }, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !token) return;
+  stopLive(); live();  // the hello event then reloads the screen
+});
 
 /* ------------------------------------------------------------ pairing */
 function showPair(code = "") {
-  clearTimeout(listTimer); navId++;
+  clearTimeout(listTimer); navId++; view = "pair";
   // a paired tablet keeps its token and can go back to the list
   setHeader("Spárovať tablet", !!token); if (!token) $("#who").textContent = "";
   const codeIn = h("input", { type: "text", inputmode: "numeric", maxlength: "6", autocomplete: "off", value: code, placeholder: "000000" });
@@ -103,7 +162,7 @@ function showPair(code = "") {
         body: JSON.stringify({ code: codeIn.value.trim(), name: nameIn.value.trim() }) });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "chyba");
-      token = data.token; localStorage.setItem(TOKEN_KEY, token);
+      stopLive(); token = data.token; localStorage.setItem(TOKEN_KEY, token);
       toast("Tablet je spárovaný 👍"); location.hash = "#/"; start();
     } catch (e) { toast("Nepodarilo sa: " + e.message); btn.disabled = false; }
   }
@@ -134,6 +193,7 @@ async function showList() {
   try { data = await getJson("/api/device/tests"); }
   catch (e) { if (my !== navId) return; if (token) main.replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); return; }
   if (my !== navId) return;
+  view = "list";
   setHeader("Moje úlohy", false);
   const card = t => {
     let label = STATUS_LABEL[t.status];
@@ -151,7 +211,8 @@ async function showList() {
   }
   main.replaceChildren(...(out.length ? out : [h("p", { class: "empty-state" }, "Zatiaľ tu nie sú žiadne úlohy. 🙂")]));
   clearTimeout(listTimer);
-  listTimer = setTimeout(() => { if (my === navId) showList(); }, 20000);
+  // live() brings changes at once; the timer is only a safety net
+  listTimer = setTimeout(() => { if (my === navId) showList(); }, liveCtl ? 120000 : 20000);
 }
 
 /* ------------------------------------------------------------ test */
@@ -162,7 +223,8 @@ async function showTest(id) {
   catch { if (my !== navId) return; if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Úloha sa nenašla.")); return; }
   if (my !== navId) return;
   setHeader(test.title, true);
-  if (test.status === "assigned" || test.status === "returned") fillTest(test); else showResult(test);
+  view = test.status === "assigned" || test.status === "returned" ? "fill" : "result";
+  if (view === "fill") fillTest(test); else showResult(test);
 }
 
 const hasAnswer = a => !!a && (a.mode === "draw" ? !!(a.strokes && a.strokes.length) : !!(a.value || "").trim());

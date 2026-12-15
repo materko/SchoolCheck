@@ -12,6 +12,9 @@ services:
     environment:
       MCP_TOKEN: ${MCP_TOKEN:?MCP_TOKEN chýba v súbore .env}
       ADMIN_USERS: ${ADMIN_USERS:-}
+      PUBLIC_URL: https://${SCHOOLCHECK_HOST}
+      NOTIFY_URL: ${NOTIFY_URL:-}
+      NOTIFY_TOKEN: ${NOTIFY_TOKEN:-}
     volumes:
       - ${DATA_PATH:-schoolcheck-data}:/data
     networks: [proxy]

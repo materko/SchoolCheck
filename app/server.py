@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -21,8 +22,9 @@ from pathlib import Path
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+import events
 import markup
 import store
 
@@ -34,6 +36,7 @@ ADMIN_HEADER = os.environ.get("ADMIN_USER_HEADER", "Remote-User")
 ADMIN_USERS = {u.strip().lower() for u in os.environ.get("ADMIN_USERS", "").split(",") if u.strip()}
 DEV_ADMIN_USER = os.environ.get("DEV_ADMIN_USER", "").strip()
 MAX_PNG_BYTES = 3 * 1024 * 1024
+EVENTS_PING = 25  # seconds between keep-alive lines of the tablet stream
 MAX_BODY_BYTES = 40 * 1024 * 1024
 STATIC_FILES = {"common.js": "text/javascript", "common.css": "text/css", "icon.svg": "image/svg+xml",
                 "manifest.webmanifest": "application/manifest+json"}
@@ -463,6 +466,32 @@ async def device_test(request: Request) -> Response:
     return JSONResponse(data)
 
 
+@route("/api/device/events", ["GET"], "device")
+async def device_events(request: Request) -> Response:
+    """A stream of changes for the tablet (text/event-stream). The tablet then reloads only what changed."""
+    student_id = request.state.device["student_id"]
+
+    async def stream():
+        q = events.hub.subscribe(student_id)
+        try:
+            yield events.sse({"kind": "hello"})
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=EVENTS_PING)
+                except asyncio.TimeoutError:
+                    # an unpaired tablet loses the stream; a ping keeps proxies from closing it
+                    if await request.is_disconnected() or not device_of(request):
+                        return
+                    yield b": ping\n\n"
+                    continue
+                yield events.sse(ev)
+        finally:
+            events.hub.unsubscribe(student_id, q)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @route("/api/device/tests/{test_id:int}/submit", ["POST"], "device")
 async def device_submit(request: Request) -> Response:
     t = _device_test(request, request.path_params["test_id"])
@@ -645,6 +674,9 @@ def main() -> None:
     if DEV_ADMIN_USER:
         log.warning("DEV_ADMIN_USER je nastavený: /admin je otvorený bez Authelia. Iba pre vývoj!")
     store.init(DATA_DIR)
+    store.listeners.append(events.on_change)
+    if events.NOTIFY_URL:
+        log.info("Notifikácie o odovzdaní idú na NOTIFY_URL.")
     app = mcp.streamable_http_app()
     uvicorn.run(Guard(app), host="0.0.0.0", port=PORT, log_level="info")
 

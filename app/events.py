@@ -1,0 +1,108 @@
+"""
+- Hub sends a change of a test to the open tablets of the student (Server-Sent Events).
+- notify_submitted() sends a push message to the phone when a student hands in a test (for example ntfy).
+- store.listeners calls on_change() after every change; it can run in the event loop or in a thread.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import threading
+import urllib.parse
+import urllib.request
+
+import markup
+
+log = logging.getLogger("schoolcheck")
+
+# NOTIFY_URL: for example https://ntfy.sh/<secret-topic>. Empty = no push message.
+NOTIFY_URL = os.environ.get("NOTIFY_URL", "").strip()
+# NOTIFY_TOKEN: optional access token for your own ntfy server (header Authorization: Bearer).
+NOTIFY_TOKEN = os.environ.get("NOTIFY_TOKEN", "").strip()
+# PUBLIC_URL: for example https://schoolcheck.example.com; the message then opens the test in the admin.
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+
+
+class Hub:
+    """Keeps one queue for every open tablet stream, grouped by student."""
+
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.subs: dict[int, set[asyncio.Queue]] = {}
+
+    def subscribe(self, student_id: int) -> asyncio.Queue:
+        self.loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self.subs.setdefault(student_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, student_id: int, q: asyncio.Queue) -> None:
+        s = self.subs.get(student_id)
+        if s:
+            s.discard(q)
+            if not s:
+                del self.subs[student_id]
+
+    def publish(self, student_id: int, event: dict) -> None:
+        loop = self.loop
+        if not loop or student_id not in self.subs:
+            return
+
+        def deliver() -> None:
+            for q in list(self.subs.get(student_id, ())):
+                try:
+                    q.put_nowait(event)
+                except asyncio.QueueFull:  # a stuck tablet loses events; it reloads the list on reconnect
+                    pass
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            deliver()
+        else:
+            loop.call_soon_threadsafe(deliver)
+
+
+hub = Hub()
+
+
+def sse(event: dict) -> bytes:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+
+
+def _post(url: str, body: str, title: str, click: str) -> None:
+    params = {"title": title, "tags": "pencil"}
+    if click:
+        params["click"] = click
+    full = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+    req = urllib.request.Request(full, data=body.encode(), method="POST",
+                                 headers={"Content-Type": "text/plain; charset=utf-8"})
+    if NOTIFY_TOKEN:
+        req.add_header("Authorization", f"Bearer {NOTIFY_TOKEN}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read(1024)
+    except Exception as e:
+        log.warning("notifikácia sa neodoslala: %s", e)
+
+
+def notify_submitted(test: dict) -> None:
+    if not NOTIFY_URL:
+        return
+    c = markup.counts(test.get("fields") or {})
+    n = test.get("attempt_n") or 1
+    body = (f"{test['student_name']}: {test['title']}" + (f" (pokus {n})" if n > 1 else "") + "\n"
+            f"správne {c['correct']}, nesprávne {c['wrong']}, na kontrolu {c['manual']}, nevyplnené {c['empty']}")
+    click = f"{PUBLIC_URL}/admin#/t/{test['id']}" if PUBLIC_URL else ""
+    # never block the request of the tablet
+    threading.Thread(target=_post, args=(NOTIFY_URL, body, "SchoolCheck: odovzdaná úloha", click),
+                     daemon=True).start()
+
+
+def on_change(kind: str, test: dict) -> None:
+    hub.publish(test["student_id"], {"kind": kind, "id": test["id"], "status": test.get("status")})
+    if kind == "submitted":
+        notify_submitted(test)
