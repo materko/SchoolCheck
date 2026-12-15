@@ -17,6 +17,29 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const fmtDate = ts => new Date(ts * 1000).toLocaleString("sk-SK", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+/* On a touch screen a button acts when the finger is lifted on it, not on the click of the browser.
+   Chrome on the tablet often sent no click for the first tap: when the finger stayed a little longer,
+   or when the screen moved under it (the keyboard closing), and the child had to tap twice.
+   preventDefault keeps the focus where it is, so an open keyboard does not close and move the screen.
+   The click that the browser may still send after such a tap is dropped. A mouse works as before. */
+(function tapOnRelease() {
+  let btn = null, x = 0, y = 0, tapped = 0;
+  document.addEventListener("pointerdown", e => {
+    const b = e.target.closest?.("button");
+    if (!b || b.disabled || e.button !== 0 || e.pointerType === "mouse") return;
+    e.preventDefault(); btn = b; x = e.clientX; y = e.clientY;
+    try { b.setPointerCapture(e.pointerId); } catch {}
+  }, true);
+  document.addEventListener("pointerup", e => {
+    const b = btn; btn = null;
+    if (!b || Math.hypot(e.clientX - x, e.clientY - y) > 40) return;
+    tapped = Date.now(); b.click();
+  }, true);
+  document.addEventListener("pointercancel", () => { btn = null; }, true);
+  document.addEventListener("click", e => {
+    if (e.isTrusted && Date.now() - tapped < 800 && e.target.closest?.("button")) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+})();
 function toast(msg) { const t = h("div", { class: "toast" }, msg); document.body.append(t); setTimeout(() => t.remove(), 2800); }
 function confirmDialog(text, yes = "Áno", no = "Ešte nie") {
   return new Promise(res => {
