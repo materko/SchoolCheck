@@ -53,6 +53,7 @@
 const TOKEN_KEY = "sc-token";
 let token = localStorage.getItem(TOKEN_KEY);
 let listTimer = null;
+let navId = 0;  // incremented on every navigation; an older async render is not drawn
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
@@ -72,7 +73,7 @@ const imageUrl = ref => authUrl("/api/device/images/" + encodeURIComponent(ref.s
 function setHeader(title, showBack) {
   $("#title").textContent = title; $("#back").hidden = !showBack; document.title = title;
 }
-$("#back").onclick = () => { location.hash = "#/"; };
+$("#back").onclick = () => go("#/");
 $("#reload").onclick = () => route();
 window.addEventListener("hashchange", route);
 start();
@@ -89,7 +90,7 @@ async function start() {
 
 /* ------------------------------------------------------------ pairing */
 function showPair(code = "") {
-  clearInterval(listTimer);
+  clearTimeout(listTimer); navId++;
   // a paired tablet keeps its token and can go back to the list
   setHeader("Spárovať tablet", !!token); if (!token) $("#who").textContent = "";
   const codeIn = h("input", { type: "text", inputmode: "numeric", maxlength: "6", autocomplete: "off", value: code, placeholder: "000000" });
@@ -114,7 +115,7 @@ function showPair(code = "") {
 
 /* ------------------------------------------------------------ list */
 function route() {
-  clearInterval(listTimer);
+  clearTimeout(listTimer); navId++;
   const pm = location.hash.match(/^#pair=(\d{6})/);
   if (pm) { history.replaceState(null, "", "/"); return showPair(pm[1]); }
   if (!token) return showPair();
@@ -122,17 +123,23 @@ function route() {
   if (m) showTest(+m[1]); else showList();
 }
 
+function go(hash) {
+  // clicking the same task again does not fire hashchange, so route ourselves
+  if (location.hash === hash) route(); else location.hash = hash;
+}
+
 async function showList() {
-  const main = $("#main");
+  const main = $("#main"), my = navId;
   let data;
   try { data = await getJson("/api/device/tests"); }
-  catch (e) { if (token) main.replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); return; }
+  catch (e) { if (my !== navId) return; if (token) main.replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); return; }
+  if (my !== navId) return;
   setHeader("Moje úlohy", false);
   const card = t => {
     let label = STATUS_LABEL[t.status];
     if (t.status === "assigned" && localStorage.getItem(`draft-${t.id}-${t.attempts}`)) label = "Rozpracované";
     if (t.summary) label += ` · ${t.summary.correct}/${t.summary.total}`;
-    return h("button", { class: "card", onclick: () => { location.hash = "#/t/" + t.id; } },
+    return h("button", { class: "card", onclick: () => go("#/t/" + t.id) },
       h("span", { class: "t" }, h("b", {}, t.title), h("small", {}, fmtDate(t.created_at))),
       h("span", { class: "pill " + t.status }, label));
   };
@@ -143,14 +150,17 @@ async function showList() {
     if (items.length) out.push(h("h2", {}, title), h("div", { class: "cards" }, items.map(card)));
   }
   main.replaceChildren(...(out.length ? out : [h("p", { class: "empty-state" }, "Zatiaľ tu nie sú žiadne úlohy. 🙂")]));
-  listTimer = setInterval(() => { if (!location.hash.startsWith("#/t/")) showList(); }, 20000);
+  clearTimeout(listTimer);
+  listTimer = setTimeout(() => { if (my === navId) showList(); }, 20000);
 }
 
 /* ------------------------------------------------------------ test */
 async function showTest(id) {
+  const my = navId;
   let test;
   try { test = await getJson("/api/device/tests/" + id); }
-  catch { if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Úloha sa nenašla.")); return; }
+  catch { if (my !== navId) return; if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Úloha sa nenašla.")); return; }
+  if (my !== navId) return;
   setHeader(test.title, true);
   if (test.status === "assigned" || test.status === "returned") fillTest(test); else showResult(test);
 }
@@ -371,7 +381,7 @@ function showResult(test) {
       h("small", {}, [counts ? `Správne ${counts.correct || 0} z ${total}` + (counts.manual ? `, na kontrolu ${counts.manual}.` : ".") : "", when].filter(Boolean).join(" ")));
   }
   $("#main").replaceChildren(summary, sheet, h("div", { class: "actions" },
-    h("button", { class: "btn big", onclick: () => { location.hash = "#/"; } }, "Späť na úlohy")));
+    h("button", { class: "btn big", onclick: () => go("#/") }, "Späť na úlohy")));
   window.scrollTo(0, 0);
 }
 </script>
