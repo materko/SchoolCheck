@@ -80,7 +80,9 @@ function setHeader(title, showBack) {
   $("#title").textContent = title; $("#back").hidden = !showBack; document.title = title;
 }
 $("#back").onclick = () => go("#/");
-$("#reload").onclick = () => route();
+// ⟳ loads the whole app again: an app on the home screen has no reload of the browser.
+// The answers being written stay, they are saved in localStorage.
+$("#reload").onclick = () => location.reload();
 window.addEventListener("hashchange", route);
 start();
 
@@ -89,8 +91,7 @@ async function start() {
   if (m) { history.replaceState(null, "", "/"); return showPair(m[1]); }
   if (!token) return showPair();
   try { const me = await getJson("/api/device/me"); $("#who").textContent = "👤 " + me.student.name; }
-  catch { if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); $("#reload").onclick = start; return; }
-  $("#reload").onclick = () => route();
+  catch { if (token) $("#main").replaceChildren(h("p", { class: "empty-state" }, "Server je nedostupný. Skús ⟳.")); return; }
   route();
   live();
 }
@@ -100,6 +101,8 @@ async function start() {
    EventSource cannot send the Authorization header, so fetch reads the stream.
    The list then reloads at once; a timer reloads it only as a safety net. */
 let liveCtl = null, liveRetry = 0, liveLast = 0, liveHellos = 0;
+// version of the app from the first hello; a new version on the server reloads the app
+let appVersion = null, updateWaiting = false;
 
 function stopLive() { const c = liveCtl; liveCtl = null; if (c) c.abort(); }
 
@@ -133,6 +136,12 @@ async function live() {
 function onLive(ev) {
   if (ev.kind === "hello") {
     liveRetry = 0;
+    if (ev.version && !appVersion) appVersion = ev.version;
+    else if (ev.version && ev.version !== appVersion) {
+      // a new version: reload at once, but while a child writes only when it leaves the task (see route)
+      if (view !== "fill") return location.reload();
+      updateWaiting = true;
+    }
     // after a reconnect a change may have been missed: reload, but never under the hands of a writing child
     if (liveHellos++ && view !== "fill") route();
     return;
@@ -178,6 +187,7 @@ function showPair(code = "") {
 
 /* ------------------------------------------------------------ list */
 function route() {
+  if (updateWaiting) return location.reload();
   clearTimeout(listTimer); navId++;
   const pm = location.hash.match(/^#pair=(\d{6})/);
   if (pm) { history.replaceState(null, "", "/"); return showPair(pm[1]); }

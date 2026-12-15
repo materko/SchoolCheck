@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
 import images
 import logging
@@ -40,6 +41,11 @@ EVENTS_PING = 25  # seconds between keep-alive lines of the tablet stream
 MAX_BODY_BYTES = 40 * 1024 * 1024
 STATIC_FILES = {"common.js": "text/javascript", "common.css": "text/css", "icon.svg": "image/svg+xml",
                 "manifest.webmanifest": "application/manifest+json"}
+
+# Version of the tablet app: a hash of its files. The tablet gets it in the hello event of its stream
+# and reloads itself when it changes, because an app on the home screen has no reload in the browser.
+APP_VERSION = hashlib.sha256(b"".join(
+    (STATIC_DIR / n).read_bytes() for n in ("index.html", "common.js", "common.css"))).hexdigest()[:12]
 
 log = logging.getLogger("schoolcheck")
 _pair_failures: deque[float] = deque()
@@ -474,7 +480,7 @@ async def device_events(request: Request) -> Response:
     async def stream():
         q = events.hub.subscribe(student_id)
         try:
-            yield events.sse({"kind": "hello"})
+            yield events.sse({"kind": "hello", "version": APP_VERSION})
             while True:
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=EVENTS_PING)
