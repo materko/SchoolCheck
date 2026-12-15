@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "schoolcheck": {
+      "type": "http",
+      "url": "${SCHOOLCHECK_URL:-https://schoolcheck.alagezia.eu}/mcp",
+      "headers": { "Authorization": "Bearer ${SCHOOLCHECK_MCP_TOKEN}" }
+    }
+  }
+}

@@ -69,21 +69,21 @@ Rozpracovaná úloha ostane uložená v tablete. Žiak ju môže dokončiť nesk
 
 ## Pripojenie ku Claude Code
 
-Vytvor v priečinku, kde spúšťaš `claude`, súbor `.mcp.json`:
+Repozitár obsahuje súbor `.mcp.json`. Claude Code ho načíta, keď spustíš `claude` v priečinku repozitára:
 
 ```json
 {
   "mcpServers": {
     "schoolcheck": {
       "type": "http",
-      "url": "${SCHOOLCHECK_URL:-https://schoolcheck.example.com}/mcp",
+      "url": "${SCHOOLCHECK_URL:-https://schoolcheck.alagezia.eu}/mcp",
       "headers": { "Authorization": "Bearer ${SCHOOLCHECK_MCP_TOKEN}" }
     }
   }
 }
 ```
 
-Pred spustením `claude` nastav premenné prostredia `SCHOOLCHECK_URL` a `SCHOOLCHECK_MCP_TOKEN`. Token nedávaj do súboru v repozitári. Príkaz `/mcp` v Claude Code má ukázať server `schoolcheck` s 8 nástrojmi.
+Pred spustením `claude` nastav premennú prostredia `SCHOOLCHECK_MCP_TOKEN` (hodnota `MCP_TOKEN` zo servera). `SCHOOLCHECK_URL` nastav iba pre iný server. Token nedávaj do súboru v repozitári. Príkaz `/mcp` v Claude Code má ukázať server `schoolcheck` s 8 nástrojmi.
 
 Príklad: „Pošli žiakovi Adam úlohu z examples/nasobilka-delenie-do-5.txt.“ Potom: „Skontroluj odovzdané úlohy.“
 
