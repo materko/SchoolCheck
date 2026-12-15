@@ -31,6 +31,15 @@
   .overlay.anchored .panel { position: absolute; left: 0; right: 0; margin: 0 auto; width: calc(100% - 24px);
     border-radius: 24px; box-shadow: 0 8px 30px rgba(15,22,40,.25); }
   .panel canvas.pad { margin: 0 auto; }
+  /* a [[...]] field without a picture: shows the answer, a tap opens the panel */
+  .bigblank { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 140px; margin-top: 8px;
+    padding: 12px 18px; border-radius: 14px; background: var(--blue-soft); border: 3px dashed #9db8ee; color: var(--pen);
+    font-size: var(--row); text-align: left; }
+  .bigblank.filled { background: #fff; border-style: solid; border-color: var(--blue); justify-content: flex-start; }
+  .bigblank .hint { color: var(--muted); }
+  .bigblank .text { white-space: pre-wrap; font-weight: 600; }
+  .bigblank img { max-width: 100%; }
+  .drawfield.wrong .bigblank { border-color: var(--red); }
   .panel .ctx { font-size: 30px; margin-bottom: 12px; }
   .panel .ctx .here { background: #ffe58a; border-radius: 8px; padding: 0 12px; }
   .choices { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; padding: 20px 0; }
@@ -377,6 +386,24 @@ async function buildBigField(box, seg, answers, save, drawMeta) {
   }
   const [w, hgt] = padSize(bg);
   drawMeta[seg.id] = { w, h: hgt, bg };
+  // Without a picture the field works like a blank: the page shows the answer, a tap opens the panel
+  // (finger or keyboard) and OK closes it. A textarea on the page opened the keyboard at the end of the task.
+  if (!seg.bg) {
+    const show = h("button", { class: "bigblank" });
+    const paint = () => {
+      const a = answers[seg.id], has = hasAnswer(a);
+      show.classList.toggle("filled", has);
+      show.replaceChildren(!has ? h("span", { class: "hint" }, "✍️ Ťukni sem a napíš")
+        : a.mode === "draw" ? h("img", { src: Pad.thumb(a.strokes, 120), alt: "" })
+        : h("span", { class: "text" }, a.value));
+    };
+    show.onclick = () => openAnswer(seg, null, answers, a => {
+      if (a) answers[seg.id] = a; else delete answers[seg.id];
+      box.classList.remove("wrong"); save(); paint();
+    }, show, { size: [w, hgt], multiline: true, label: seg.label });
+    box.append(show); paint();
+    return;
+  }
   const cur = answers[seg.id] || {};
   let mode = cur.mode === "text" && !bg ? "text" : "draw";
   const strokes = cur.strokes || [];
@@ -416,21 +443,24 @@ function paintBlank(el, a) {
   else el.replaceChildren(a.value);
 }
 
-/* answer panel for a blank: buttons / finger / keyboard; it opens next to the tapped blank (anchor) */
-function openAnswer(seg, line, answers, done, anchor) {
+/* answer panel for a blank: buttons / finger / keyboard; it opens next to the tapped blank (anchor).
+   opts for a [[...]] field: size of the pad, multiline text, label instead of the line */
+function openAnswer(seg, line, answers, done, anchor, opts = {}) {
   // A text field that keeps the focus (the big field at the end of the task) would open the keyboard and
   // Chrome would scroll the page to it, instead of showing this panel.
   if (isTextField(document.activeElement)) document.activeElement.blur();
   const cur = answers[seg.id];
-  const ctx = h("div", { class: "ctx" }, line.segments.map(s =>
-    s.t === "text" ? s.text : s.id === seg.id ? h("span", { class: "here" }, "?") : s.t === "image" ? "🖼️" : h("span", {}, "…")));
+  const size = opts.size || SMALL;
+  const ctx = h("div", { class: "ctx" }, line ? line.segments.map(s =>
+    s.t === "text" ? s.text : s.id === seg.id ? h("span", { class: "here" }, "?") : s.t === "image" ? "🖼️" : h("span", {}, "…"))
+    : opts.label || "");
   const modes = [];
   if (seg.choices) modes.push(["choice", "Vyber"]);
   modes.push(["draw", "✍️ Píš prstom"], ["text", "⌨️ Klávesnica"]);
   let mode = cur?.mode && modes.some(m => m[0] === cur.mode) ? cur.mode : modes[0][0];
   const tabs = h("div", { class: "tabs" }), body = h("div");
   let pad = null, input = null;
-  const strokes = cur?.mode === "draw" ? cur.strokes.map(s => s.slice()) : [];
+  const strokes = (cur?.strokes || []).map(s => s.slice());
   const vv = window.visualViewport;
   // Chrome on the tablet scrolls the page to its end when the keyboard opens for a field in a fixed panel.
   // The page stays where the child tapped, as long as the panel is open.
@@ -453,7 +483,7 @@ function openAnswer(seg, line, answers, done, anchor) {
     canvas.style.maxWidth = "";
     const rest = panel.scrollHeight - canvas.getBoundingClientRect().height;
     const free = Math.max(140, visible().height * 0.92 - rest - 8);
-    canvas.style.maxWidth = Math.floor(free * SMALL[0] / SMALL[1]) + "px";
+    canvas.style.maxWidth = Math.floor(free * size[0] / size[1]) + "px";
   }
   // Put the panel right under the tapped blank, so the child does not look for it at the bottom of a long
   // task. If it does not fit there, put it above the blank, else at the bottom of the visible part.
@@ -478,6 +508,9 @@ function openAnswer(seg, line, answers, done, anchor) {
       body.replaceChildren(h("div", { class: "choices" }, seg.choices.map(c =>
         h("button", { class: cur?.mode === "choice" && cur.value === c ? "on" : "",
           onclick: () => { close(); done({ mode: "choice", value: c }); } }, c))));
+    } else if (mode === "text" && opts.multiline) {
+      input = h("textarea", { class: "big", maxlength: "2000", autocapitalize: "sentences", value: cur?.value || "" });
+      body.replaceChildren(input); setTimeout(() => input.focus({ preventScroll: true }), 50);
     } else if (mode === "text") {
       const text = line.segments.filter(s => s.t === "text").map(s => s.text).join("");
       const numeric = /[0-9·×*:=+\-]/.test(text) && !/[a-zA-Zá-žÁ-Ž]{3}/.test(text);
@@ -490,7 +523,7 @@ function openAnswer(seg, line, answers, done, anchor) {
       body.replaceChildren(canvas, h("div", { class: "pad-tools" },
         h("button", { class: "btn", onclick: () => pad.undo() }, "↶ Späť"),
         h("button", { class: "btn danger", onclick: () => pad.clear() }, "Zmazať")));
-      pad = new Pad(canvas, ...SMALL, strokes);
+      pad = new Pad(canvas, ...size, strokes);
     }
     if (ov.isConnected) relayout();
   }
