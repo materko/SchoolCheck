@@ -2,7 +2,8 @@
 <html lang="sk">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<!-- interactive-widget: the keyboard makes the page smaller, so the answer panel stays above it -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
 <meta name="theme-color" content="#2f6fde">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg">
@@ -417,6 +418,9 @@ function paintBlank(el, a) {
 
 /* answer panel for a blank: buttons / finger / keyboard; it opens next to the tapped blank (anchor) */
 function openAnswer(seg, line, answers, done, anchor) {
+  // A text field that keeps the focus (the big field at the end of the task) would open the keyboard and
+  // Chrome would scroll the page to it, instead of showing this panel.
+  if (isTextField(document.activeElement)) document.activeElement.blur();
   const cur = answers[seg.id];
   const ctx = h("div", { class: "ctx" }, line.segments.map(s =>
     s.t === "text" ? s.text : s.id === seg.id ? h("span", { class: "here" }, "?") : s.t === "image" ? "🖼️" : h("span", {}, "…")));
@@ -428,7 +432,13 @@ function openAnswer(seg, line, answers, done, anchor) {
   let pad = null, input = null;
   const strokes = cur?.mode === "draw" ? cur.strokes.map(s => s.slice()) : [];
   const vv = window.visualViewport;
+  // Chrome on the tablet scrolls the page to its end when the keyboard opens for a field in a fixed panel.
+  // The page stays where the child tapped, as long as the panel is open.
+  const keepY = scrollY;
+  const hold = () => { if (Math.abs(scrollY - keepY) > 1) scrollTo(0, keepY); };
+  addEventListener("scroll", hold);
   const close = () => {
+    removeEventListener("scroll", hold);
     pad?.ro.disconnect(); removeEventListener("resize", relayout);
     vv?.removeEventListener("resize", relayout); vv?.removeEventListener("scroll", place); ov.remove();
   };
@@ -474,7 +484,7 @@ function openAnswer(seg, line, answers, done, anchor) {
       input = h("input", { type: "text", inputmode: numeric ? "decimal" : "text", autocomplete: "off",
         autocapitalize: "off", spellcheck: "false", value: cur?.mode !== "draw" ? (cur?.value || "") : "" });
       input.addEventListener("keydown", e => { if (e.key === "Enter") finish(); });
-      body.replaceChildren(input); setTimeout(() => input.focus(), 50);
+      body.replaceChildren(input); setTimeout(() => input.focus({ preventScroll: true }), 50);
     } else {
       const canvas = h("canvas", { class: "pad" });
       body.replaceChildren(canvas, h("div", { class: "pad-tools" },
