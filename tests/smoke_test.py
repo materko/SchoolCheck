@@ -135,6 +135,8 @@ async def main():
             assert test["status"] == "returned" and test["fields"]["p4"] == "wrong" and test["key"] is None
             assert test["review"]["notes"] == {"p4": "Mi-lý: po m píšeme i."}, test["review"]
             assert test["attempt"]["answers"]["p2"]["strokes"] == [[[1, 2], [3, 4]]]
+            # what was right stays green and locked: the tablet can not change it
+            assert test["locked"] == ["p1", "p2", "p3", "p6"], test["locked"]
 
             # attempt 2
             ok("POST", f"/api/device/tests/{test_id}/submit", {"answers": {
@@ -143,6 +145,12 @@ async def main():
                 "p5": {"mode": "text", "value": "hlasno"}, "p6": {"mode": "draw", "image": img},
                 "p7": {"mode": "text", "value": "Pes behá."},
             }}, tab)
+            res = await call("get_results", {"test_id": test_id})
+            assert "netreba kontrolovať" in res.content[0].text, res.content[0].text
+            assert sum(1 for c in res.content if c.type == "image") == 2, "p2 keeps the picture of attempt 1"
+            a2 = ok("GET", f"/api/admin/tests/{test_id}", headers=ADMIN)["attempts"][-1]
+            assert a2["answers"]["p2"]["mode"] == "draw" and a2["grading"]["fields"]["p2"] == "correct", a2
+            assert a2["grading"]["locked"] == ["p1", "p2", "p3", "p6"], a2["grading"]
             out = (await call("review_test", {"test_id": test_id, "decision": "approved", "feedback": "Výborne!",
                                                "marks": {"p5": "correct", "p6": "correct", "p7": "correct"}})).content[0].text
             assert "správne 7" in out, out

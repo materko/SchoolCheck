@@ -427,7 +427,20 @@ def submit(test_id: int, answers: dict, pngs: dict[str, bytes]) -> int:
     if not t:
         raise StoreError("test neexistuje")
     _, key = markup.parse(t["content"])
-    grading = markup.grade(key, answers)
+    answers, pngs = dict(answers), dict(pngs)
+    locked = locked_fields(test_id) if t["status"] == "returned" else []
+    if locked:
+        # What was right in the returned attempt stays: the old answer, the old picture, the status correct.
+        prev = latest_attempt(test_id)
+        old_pngs = drawings(prev["id"])
+        for fid in locked:
+            answers.pop(fid, None)
+            pngs.pop(fid, None)
+            if fid in prev["answers"]:
+                answers[fid] = prev["answers"][fid]
+            if fid in old_pngs:
+                pngs[fid] = old_pngs[fid]
+    grading = markup.grade(key, answers, locked)
     now = _now()
     with closing(db()) as conn, conn:
         n = conn.execute("UPDATE tests SET status = 'submitted', updated_at = ? "
@@ -443,6 +456,14 @@ def submit(test_id: int, answers: dict, pngs: dict[str, bytes]) -> int:
                          [(attempt_id, fid, png) for fid, png in pngs.items()])
     _emit("submitted", {**t, "status": "submitted", "attempt_n": attempt_n, "fields": grading["fields"]})
     return attempt_id
+
+
+def locked_fields(test_id: int) -> list[str]:
+    """Return the fields of a returned test that the review left correct. The pupil can not change them."""
+    a = latest_attempt(test_id)
+    if not a or not a["review"] or a["review"]["decision"] != "returned":
+        return []
+    return [fid for fid, s in a["fields"].items() if s == "correct"]
 
 
 def _attempt(r: sqlite3.Row, conn: sqlite3.Connection) -> dict:

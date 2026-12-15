@@ -202,6 +202,8 @@ def get_results(test_id: int, include_images: bool = True) -> list:
             given = "-"
         expected = " / ".join(k["answers"]) if k["answers"] else "(bez kľúča)"
         auto = a["grading"]["fields"].get(fid, "empty")
+        if fid in a["grading"].get("locked", []):
+            auto = "correct (dobre už v minulom pokuse, netreba kontrolovať)"
         row = f"{fid} | {k.get('line', '')} | kľúč: {expected} | odpoveď: {given} | auto: {auto}"
         if fid in marks:
             row += f" | značka: {marks[fid].get('status', '-')} {marks[fid].get('note', '')}".rstrip()
@@ -456,7 +458,8 @@ async def device_test(request: Request) -> Response:
     lines, key = markup.parse(t["content"])
     status, show = t["status"], bool(t["show_results"])
     data = {"id": t["id"], "title": t["title"], "lines": lines, "status": status, "show_results": show,
-            "attempt": None, "review": None, "fields": None, "key": None}
+            "attempt": None, "review": None, "fields": None, "key": None,
+            "locked": store.locked_fields(t["id"]) if status == "returned" else []}
     a = store.latest_attempt(t["id"])
     if a:
         data["attempt"] = {"id": a["id"], "n": a["n"], "submitted_at": a["submitted_at"],
@@ -545,9 +548,6 @@ async def admin_me(request: Request) -> Response:
     return JSONResponse({"user": request.state.user, "format_help": markup.FORMAT_HELP})
 
 
-@route("/api/admin/students", ["GET", "POST"], "admin")
-async def admin_students(request: Request) -> Response:
-    if request.method == "POST":
 @route("/api/admin/settings", ["GET", "PUT"], "admin")
 async def admin_settings(request: Request) -> Response:
     if request.method == "PUT":
@@ -568,6 +568,9 @@ async def admin_settings_test(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
+@route("/api/admin/students", ["GET", "POST"], "admin")
+async def admin_students(request: Request) -> Response:
+    if request.method == "POST":
         body = await read_json(request)
         return JSONResponse(store.create_student(str(body.get("name") or "")))
     students = store.list_students(include_archived=True)

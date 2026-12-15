@@ -199,6 +199,9 @@ async function showTest(id) {
   const statusOf = fid => marks[fid]?.status || at?.grading.fields[fid] || "empty";
   const clsOf = st => ({ correct: "correct", wrong: "wrong", manual: "manual", empty: "empty-ans" }[st]);
   const keyText = fid => (t.key[fid]?.answers || []).join(" / ");
+  // fields that were right in the returned attempt: the pupil could not change them, no need to check again
+  const locked = new Set(at?.grading.locked || []);
+  const lockedTag = fid => locked.has(fid) ? h("span", { class: "tag", title: "žiak ich už nemohol meniť" }, "dobre z minula") : null;
   const refreshers = [];
 
   function markControls(fid, onChange) {
@@ -221,13 +224,13 @@ async function showTest(id) {
       const el = h("span", { class: "blank " + (at ? clsOf(statusOf(seg.id)) : "filled") }, content);
       if (!at) return el;
       const wrap = h("span", { class: "fieldwrap" }, el, h("span", { class: "key", title: "kľúč" }, keyText(seg.id) || "bez kľúča"),
-        h("span", { class: "tag" }, seg.id),
+        h("span", { class: "tag" }, seg.id), lockedTag(seg.id),
         markControls(seg.id, () => { el.className = "blank " + clsOf(statusOf(seg.id)); }));
       return wrap;
     },
     draw(seg) {
       const a = at?.answers[seg.id];
-      const box = h("div", { class: "drawfield" }, h("div", { class: "label" }, (seg.label || "") + " ", h("span", { class: "tag" }, seg.id)));
+      const box = h("div", { class: "drawfield" }, h("div", { class: "label" }, (seg.label || "") + " ", h("span", { class: "tag" }, seg.id), lockedTag(seg.id)));
       if (!at) {
         if (seg.bg) box.append(h("img", { class: "answer", src: "/api/admin/images/" + encodeURIComponent(seg.bg.slice(4)), alt: "" }));
         else box.append(h("div", { class: "textanswer muted" }, "(plocha na písanie)"));
@@ -380,9 +383,6 @@ async function showStudents() {
     ...(data.students.length ? data.students.map(card) : [h("p", { class: "empty-state" }, "Zatiaľ žiadny žiak.")]));
 }
 
-async function pairDialog(s) {
-  let p; try { p = await post(`/api/admin/students/${s.id}/pair`, {}); } catch (e) { return fail(e); }
-  const link = `${location.origin}/#pair=${p.code}`;
 /* ------------------------------------------------------------ settings */
 async function showSettings() {
   let cfg; try { cfg = await api("/api/admin/settings"); } catch (e) { $("#main").textContent = e.message; return; }
@@ -441,6 +441,9 @@ async function showSettings() {
   paint();
 }
 
+async function pairDialog(s) {
+  let p; try { p = await post(`/api/admin/students/${s.id}/pair`, {}); } catch (e) { return fail(e); }
+  const link = `${location.origin}/#pair=${p.code}`;
   const left = h("div", { class: "muted" });
   const ov = h("div", { class: "overlay center" }, h("div", { class: "dialog" },
     h("p", {}, `Tablet pre žiaka ${s.name}: otvor na tablete ${location.origin} a zadaj kód`),

@@ -311,10 +311,14 @@ function fillTest(test) {
   const draftKey = `draft-${id}-${test.attempt ? test.attempt.n : 0}`;
   const saved = localStorage.getItem(draftKey);
   const answers = saved ? JSON.parse(saved) : seedFromAttempt(test.attempt);
+  // Fields that were right in the returned attempt: green, the pupil can not change them, the server keeps them.
+  const locked = new Set(test.locked || []);
+  for (const fid of locked) delete answers[fid];
   const fields = [], drawMeta = {};
+  const done = f => locked.has(f) || hasAnswer(answers[f]);
   const progress = h("span", { class: "progress" });
   const showProgress = () => {
-    progress.textContent = `Vyplnené ${fields.filter(f => hasAnswer(answers[f])).length} z ${fields.length}`;
+    progress.textContent = `Vyplnené ${fields.filter(done).length} z ${fields.length}`;
   };
   const save = () => { localStorage.setItem(draftKey, JSON.stringify(answers)); showProgress(); };
   const wrong = new Set(Object.entries(test.fields || {}).filter(([, s]) => s === "wrong" || s === "empty").map(([f]) => f));
@@ -323,6 +327,7 @@ function fillTest(test) {
   const sheet = renderSheet(test.lines, {
     imageUrl,
     blank(seg, line) {
+      if (locked.has(seg.id)) { fields.push(seg.id); return lockedBlank(test.attempt, seg.id); }
       const el = h("button", { class: "blank" + (wrong.has(seg.id) ? " wrong" : ""), style: `min-width:${Math.max(64, seg.size * 30 + 24)}px` });
       const paint = () => paintBlank(el, answers[seg.id]);
       el.onclick = () => openAnswer(seg, line, answers, ans => {
@@ -334,6 +339,7 @@ function fillTest(test) {
     },
     draw(seg) {
       fields.push(seg.id);
+      if (locked.has(seg.id)) return lockedDraw(test.attempt, seg);
       const box = h("div", { class: "drawfield" + (wrong.has(seg.id) ? " wrong" : "") },
         seg.label ? h("div", { class: "label" }, seg.label) : null,
         notes[seg.id] ? h("div", {}, h("span", { class: "note" }, notes[seg.id])) : null);
@@ -344,11 +350,12 @@ function fillTest(test) {
 
   const banner = test.status === "returned"
     ? h("div", { class: "summary warn" }, "Treba opraviť ✏️",
-        h("small", {}, test.review?.feedback || "Pozri si červené políčka a oprav ich."))
+        h("small", {}, [test.review?.feedback || "Pozri si červené políčka a oprav ich.",
+          locked.size ? "Zelené máš dobre, tie už nemeníš." : ""].filter(Boolean).join("\n")))
     : null;
 
   const submit = h("button", { class: "btn green big", onclick: async () => {
-    const missing = fields.filter(f => !hasAnswer(answers[f])).length;
+    const missing = fields.filter(f => !done(f)).length;
     const ok = await confirmDialog(missing
       ? `Nevyplnil si ${missing} ${missing === 1 ? "políčko" : missing < 5 ? "políčka" : "políčok"}. Chceš úlohu aj tak odovzdať?`
       : "Máš hotovo? Odovzdať úlohu?");
@@ -358,7 +365,7 @@ function fillTest(test) {
       const payload = {};
       for (const fid of fields) {
         const a = answers[fid];
-        if (!hasAnswer(a)) continue;
+        if (locked.has(fid) || !hasAnswer(a)) continue;
         if (a.mode === "draw") {
           const m = drawMeta[fid];
           const image = m ? Pad.toPng(a.strokes, m.w, m.h, m.bg) : Pad.thumb(a.strokes, 200, true);
@@ -375,6 +382,26 @@ function fillTest(test) {
   showProgress();
   $("#main").replaceChildren(...[banner, sheet, h("div", { class: "submitbar" }, progress, submit)].filter(Boolean));
   window.scrollTo(0, 0);
+}
+
+// the answer of the previous attempt: text, or the picture written by finger
+function attemptAnswer(attempt, fid) {
+  const a = attempt?.answers[fid];
+  if (!a) return null;
+  if (a.mode !== "draw") return a.value;
+  const img = h("img", { alt: "", class: "answer" });
+  authUrl(`/api/device/attempts/${attempt.id}/img/${encodeURIComponent(fid)}`).then(u => { img.src = u; }).catch(() => {});
+  return img;
+}
+
+function lockedBlank(attempt, fid) {
+  return h("span", { class: "blank correct locked", title: "Máš dobre" }, attemptAnswer(attempt, fid) || " ");
+}
+
+function lockedDraw(attempt, seg) {
+  const a = attemptAnswer(attempt, seg.id);
+  return h("div", { class: "drawfield correct locked" }, seg.label ? h("div", { class: "label" }, seg.label) : null,
+    a === null ? h("div", { class: "label" }, "(nevyplnené)") : typeof a === "string" ? h("div", { class: "textanswer" }, a) : a);
 }
 
 // [[...]] field: finger on the pad (optionally on a picture) or the keyboard

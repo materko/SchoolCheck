@@ -158,18 +158,22 @@ def rewrite_refs(content: str, mapping: dict[str, str]) -> str:
     return _TOKEN.sub(sub, content or "")
 
 
-def grade(key: dict, answers: dict) -> dict:
-    """Return {"fields": {id: status}, "correct": n, "auto": n, "manual": n, "empty": n}.
+def grade(key: dict, answers: dict, locked: list | None = None) -> dict:
+    """Return {"fields": {id: status}, "correct": n, "auto": n, "manual": n, "empty": n, "locked": [id]}.
 
     status: "correct" | "wrong" | "manual" | "empty"
     answers: {id: {"mode": "choice"|"text"|"draw", "value": str}}
+    locked: fields found correct in the previous, returned attempt; they stay correct.
     """
+    locked = [fid for fid in (locked or []) if fid in key]
     fields: dict[str, str] = {}
     for fid, k in key.items():
         a = answers.get(fid) or {}
         mode = a.get("mode")
         value = a.get("value") or ""
-        if not mode or (mode != "draw" and not value.strip()):
+        if fid in locked:
+            fields[fid] = "correct"
+        elif not mode or (mode != "draw" and not value.strip()):
             fields[fid] = "empty"
         elif mode == "draw" or k["manual"]:
             fields[fid] = "manual"
@@ -182,6 +186,7 @@ def grade(key: dict, answers: dict) -> dict:
         "auto": sum(1 for k in key.values() if not k["manual"]),
         "manual": sum(1 for s in fields.values() if s == "manual"),
         "empty": sum(1 for s in fields.values() if s == "empty"),
+        "locked": locked,
     }
 
 
