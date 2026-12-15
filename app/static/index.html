@@ -25,6 +25,10 @@
   /* dvh = the visible height in Chrome on the tablet; vh is taller there (it ignores the address bar). */
   .panel { background: #fff; width: 100%; max-width: 1000px; border-radius: 24px 24px 0 0; padding: 18px 24px 0;
     max-height: 92vh; max-height: 92dvh; overflow: auto; }
+  /* a panel opened from a blank floats next to it (place() in openAnswer sets top) */
+  .overlay.anchored { display: block; }
+  .overlay.anchored .panel { position: absolute; left: 0; right: 0; margin: 0 auto; width: calc(100% - 24px);
+    border-radius: 24px; box-shadow: 0 8px 30px rgba(15,22,40,.25); }
   .panel canvas.pad { margin: 0 auto; }
   .panel .ctx { font-size: 30px; margin-bottom: 12px; }
   .panel .ctx .here { background: #ffe58a; border-radius: 8px; padding: 0 12px; }
@@ -314,7 +318,7 @@ function fillTest(test) {
       el.onclick = () => openAnswer(seg, line, answers, ans => {
         if (ans) answers[seg.id] = ans; else delete answers[seg.id];
         el.classList.remove("wrong"); save(); paint();
-      });
+      }, el);
       paint(); fields.push(seg.id);
       return notes[seg.id] ? h("span", {}, el, h("span", { class: "note" }, notes[seg.id])) : el;
     },
@@ -411,8 +415,8 @@ function paintBlank(el, a) {
   else el.replaceChildren(a.value);
 }
 
-/* answer panel for a blank: buttons / finger / keyboard */
-function openAnswer(seg, line, answers, done) {
+/* answer panel for a blank: buttons / finger / keyboard; it opens next to the tapped blank (anchor) */
+function openAnswer(seg, line, answers, done, anchor) {
   const cur = answers[seg.id];
   const ctx = h("div", { class: "ctx" }, line.segments.map(s =>
     s.t === "text" ? s.text : s.id === seg.id ? h("span", { class: "here" }, "?") : s.t === "image" ? "🖼️" : h("span", {}, "…")));
@@ -423,7 +427,13 @@ function openAnswer(seg, line, answers, done) {
   const tabs = h("div", { class: "tabs" }), body = h("div");
   let pad = null, input = null;
   const strokes = cur?.mode === "draw" ? cur.strokes.map(s => s.slice()) : [];
-  const close = () => { pad?.ro.disconnect(); removeEventListener("resize", fitPad); ov.remove(); };
+  const vv = window.visualViewport;
+  const close = () => {
+    pad?.ro.disconnect(); removeEventListener("resize", relayout);
+    vv?.removeEventListener("resize", relayout); vv?.removeEventListener("scroll", place); ov.remove();
+  };
+  // The visible part of the page: it is smaller than the window when the keyboard is open or the page is zoomed.
+  const visible = () => vv ? { top: vv.offsetTop, height: vv.height } : { top: 0, height: innerHeight };
 
   // The pad keeps its aspect ratio, so a full-width pad can be taller than the screen and push the
   // buttons out of sight. Limit its width so that the whole panel fits into the visible height.
@@ -432,10 +442,23 @@ function openAnswer(seg, line, answers, done) {
     if (!canvas) return;
     canvas.style.maxWidth = "";
     const rest = panel.scrollHeight - canvas.getBoundingClientRect().height;
-    const free = Math.max(140, window.innerHeight * 0.92 - rest - 8);
+    const free = Math.max(140, visible().height * 0.92 - rest - 8);
     canvas.style.maxWidth = Math.floor(free * SMALL[0] / SMALL[1]) + "px";
   }
-  addEventListener("resize", fitPad);
+  // Put the panel right under the tapped blank, so the child does not look for it at the bottom of a long
+  // task. If it does not fit there, put it above the blank, else at the bottom of the visible part.
+  function place() {
+    const panel = ov.firstChild;
+    if (!ov.isConnected || !anchor?.isConnected) return;
+    const { top, height } = visible(), gap = 10, r = anchor.getBoundingClientRect(), ph = panel.offsetHeight;
+    let y = r.bottom + gap;
+    if (y + ph > top + height) y = r.top - gap - ph;
+    // never outside the visible part, also when the keyboard covers the blank
+    panel.style.top = Math.max(top, Math.min(y, top + height - ph)) + "px";
+  }
+  function relayout() { fitPad(); place(); }
+  addEventListener("resize", relayout);
+  vv?.addEventListener("resize", relayout); vv?.addEventListener("scroll", place);
 
   function renderMode() {
     tabs.replaceChildren(...modes.map(([m, label]) =>
@@ -458,15 +481,15 @@ function openAnswer(seg, line, answers, done) {
         h("button", { class: "btn", onclick: () => pad.undo() }, "↶ Späť"),
         h("button", { class: "btn danger", onclick: () => pad.clear() }, "Zmazať")));
       pad = new Pad(canvas, ...SMALL, strokes);
-      if (ov.isConnected) fitPad();
     }
+    if (ov.isConnected) relayout();
   }
   function finish() {
     if (mode === "text") { const v = input.value.trim(); close(); done(v ? { mode: "text", value: v } : null); }
     else if (mode === "draw") { close(); done(strokes.length ? { mode: "draw", strokes } : null); }
     else close();
   }
-  const ov = h("div", { class: "overlay", onclick: e => { if (e.target === ov) close(); } },
+  const ov = h("div", { class: anchor ? "overlay anchored" : "overlay", onclick: e => { if (e.target === ov) close(); } },
     h("div", { class: "panel" }, ctx, tabs, body,
       h("div", { class: "panel-actions" },
         h("button", { class: "btn danger", onclick: () => { close(); done(null); } }, "Vymazať odpoveď"),
