@@ -159,6 +159,17 @@ async def main():
                 {**ADMIN})
     assert review["status"] == "returned"
     assert ok("GET", f"/api/admin/tests/{test_id}", headers=ADMIN)["attempts"][-1]["review"]["reviewer"] == "tester"
+
+    # delete: the test goes away with its attempts and its image
+    image = "/api/admin/images/" + pic["src"][4:]
+    assert http("GET", image, headers=ADMIN)[0] == 200
+    assert http("POST", "/api/admin/tests/delete", {"ids": "all"}, ADMIN)[0] == 400, "ids must be a list"
+    assert http("POST", "/api/admin/tests/delete", {"ids": [test_id]})[0] == 403, "delete without Remote-User"
+    assert ok("POST", "/api/admin/tests/delete", {"ids": [test_id, 999999]}, ADMIN)["deleted"] == 1
+    assert http("GET", f"/api/admin/tests/{test_id}", headers=ADMIN)[0] == 404
+    assert http("GET", image, headers=ADMIN)[0] == 404, "the image of a deleted test must go away"
+    assert http("GET", f"/api/device/tests/{test_id}", headers=tab)[0] != 200
+    assert ok("POST", "/api/admin/tests/delete", {"ids": []}, ADMIN)["deleted"] == 0
     print("OK")
 
 

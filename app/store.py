@@ -105,6 +105,8 @@ def db() -> sqlite3.Connection:
     conn = sqlite3.connect(_db_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Deleted rows are overwritten with zeros, so a deleted test does not stay in the file.
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
 
 
@@ -179,8 +181,14 @@ def update_student(student_id: int, name: str | None = None, archived: bool | No
 
 
 def delete_student(student_id: int) -> bool:
+    """Delete the student with tablets, tests and the images no other test uses."""
     with closing(db()) as conn, conn:
-        return conn.execute("DELETE FROM students WHERE id = ?", (student_id,)).rowcount > 0
+        refs = [r for (c,) in conn.execute("SELECT content FROM tests WHERE student_id = ?", (student_id,))
+                for r in markup.image_refs(c)]
+        ok = conn.execute("DELETE FROM students WHERE id = ?", (student_id,)).rowcount > 0
+        if ok:
+            _purge_images(conn, refs)
+        return ok
 
 
 # ---------------------------------------------------------------- tablets
@@ -355,13 +363,41 @@ def list_tests(student_id: int | None = None, status: str | None = None) -> list
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
-def delete_test(test_id: int) -> bool:
-    t = get_test(test_id)
+def delete_tests(test_ids: list[int]) -> int:
+    """Delete tests with their attempts, drawings, reviews and the images no other test uses.
+
+    Return how many tests were deleted.
+    """
+    ids = sorted({int(i) for i in test_ids})
+    if not ids:
+        return 0
+    marks = ",".join("?" * len(ids))
     with closing(db()) as conn, conn:
-        ok = conn.execute("DELETE FROM tests WHERE id = ?", (test_id,)).rowcount > 0
-    if ok:
+        gone = [dict(r) for r in conn.execute(
+            "SELECT t.*, s.name AS student_name FROM tests t JOIN students s ON s.id = t.student_id "
+            f"WHERE t.id IN ({marks})", ids).fetchall()]
+        conn.execute(f"DELETE FROM tests WHERE id IN ({marks})", ids)
+        _purge_images(conn, [r for t in gone for r in markup.image_refs(t["content"])])
+    for t in gone:
         _emit("deleted", t)
-    return ok
+    return len(gone)
+
+
+def delete_test(test_id: int) -> bool:
+    return delete_tests([test_id]) == 1
+
+
+def _purge_images(conn: sqlite3.Connection, refs: list[str]) -> None:
+    """Delete the images of deleted tests that no test uses any more.
+
+    Also delete unused images older than one day: an upload that never went into a test.
+    A newer unused image can still be waiting for create_test.
+    """
+    for ref in {r for r in refs if r.startswith("img:")}:
+        if not conn.execute("SELECT 1 FROM tests WHERE instr(content, ?) > 0 LIMIT 1", (ref,)).fetchone():
+            conn.execute("DELETE FROM images WHERE id = ?", (ref[4:],))
+    conn.execute("DELETE FROM images WHERE created_at < ? AND NOT EXISTS "
+                 "(SELECT 1 FROM tests t WHERE instr(t.content, 'img:' || images.id) > 0)", (_now() - 86400,))
 
 
 # ---------------------------------------------------------------- attempts and reviews

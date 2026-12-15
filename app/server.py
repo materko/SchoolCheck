@@ -232,7 +232,7 @@ def review_test(test_id: int, decision: str, feedback: str = "",
 
 @mcp.tool()
 def delete_test(test_id: int) -> str:
-    """Zmaže úlohu aj so všetkými pokusmi. Toto sa nedá vrátiť späť."""
+    """Zmaže úlohu aj so všetkým, čo k nej patrí: pokusy, kresby, kontroly a obrázky, ktoré nepoužíva iná úloha. Toto sa nedá vrátiť späť."""
     return f"Úloha {test_id} je zmazaná." if store.delete_test(test_id) else f"Úloha {test_id} neexistuje."
 
 
@@ -579,6 +579,15 @@ async def admin_tests(request: Request) -> Response:
         if t["attempts"]:
             t["summary"] = markup.counts(store.latest_attempt(t["id"])["fields"])
     return JSONResponse({"tests": items})
+
+
+@route("/api/admin/tests/delete", ["POST"], "admin")
+async def admin_tests_delete(request: Request) -> Response:
+    body = await read_json(request)
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        raise store.StoreError("ids musí byť zoznam čísel úloh")
+    return JSONResponse({"deleted": store.delete_tests(ids)})
 
 
 @route("/api/admin/tests/{test_id:int}", ["GET", "DELETE"], "admin")

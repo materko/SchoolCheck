@@ -99,21 +99,38 @@ async function showTests(onlyReview) {
   const fStatus = h("select", {}, h("option", { value: "" }, "všetky stavy"),
     Object.entries(STATUS_SK).map(([k, v]) => h("option", { value: k }, v)));
   const table = h("div");
+  const picked = new Set();
+  const delBtn = h("button", { class: "btn danger", disabled: true, onclick: deletePicked }, "Zmazať vybrané");
+  const paintDel = () => { delBtn.disabled = !picked.size; delBtn.textContent = picked.size ? `Zmazať vybrané (${picked.size})` : "Zmazať vybrané"; };
+  // A click on the checkbox cell selects the row; it must not open the test.
+  const stop = e => e.stopPropagation();
+  async function deletePicked() {
+    const n = picked.size;
+    if (!n || !await confirmDialog(`Zmazať ${n} ${n === 1 ? "úlohu" : n < 5 ? "úlohy" : "úloh"} aj so všetkým, čo k nim patrí (odpovede, kresby, kontroly, obrázky)? Nedá sa to vrátiť.`, "Zmazať", "Nie")) return;
+    try { const r = await post("/api/admin/tests/delete", { ids: [...picked] }); toast(`Zmazané: ${r.deleted}`); } catch (e) { return fail(e); }
+    load();
+  }
   async function load() {
     const q = new URLSearchParams();
     if (onlyReview) q.set("status", "submitted");
     else { if (fStudent.value) q.set("student", fStudent.value); if (fStatus.value) q.set("status", fStatus.value); }
     let data; try { data = await api("/api/admin/tests?" + q); } catch (e) { return fail(e); }
+    picked.clear(); paintDel();
     if (!data.tests.length) return table.replaceChildren(h("p", { class: "empty-state" }, onlyReview ? "Nič nečaká na kontrolu. 🙂" : "Žiadne úlohy."));
+    const boxes = data.tests.map(t => h("input", { type: "checkbox", title: "vybrať", onclick: stop,
+      onchange: e => { e.target.checked ? picked.add(t.id) : picked.delete(t.id); all.checked = picked.size === data.tests.length; paintDel(); } }));
+    const all = h("input", { type: "checkbox", title: "vybrať všetky zobrazené", onchange: () => {
+      boxes.forEach((b, i) => { b.checked = all.checked; all.checked ? picked.add(data.tests[i].id) : picked.delete(data.tests[i].id); }); paintDel(); } });
     table.replaceChildren(h("table", {},
-      h("tr", {}, ["#", "Žiak", "Úloha", "Stav", "Pokusy", "Výsledok", "Zmenené"].map(x => h("th", {}, x))),
-      data.tests.map(t => h("tr", { class: "click", onclick: () => { location.hash = "#/t/" + t.id; } },
+      h("tr", {}, h("th", { style: "width:32px" }, all), ["#", "Žiak", "Úloha", "Stav", "Pokusy", "Výsledok", "Zmenené"].map(x => h("th", {}, x))),
+      data.tests.map((t, i) => h("tr", { class: "click", onclick: () => { location.hash = "#/t/" + t.id; } },
+        h("td", { onclick: e => { stop(e); if (e.target !== boxes[i]) boxes[i].click(); } }, boxes[i]),
         h("td", {}, t.id), h("td", {}, t.student_name), h("td", {}, t.title), h("td", {}, pill(t.status)),
         h("td", {}, t.attempts), h("td", {}, sumText(t.summary)), h("td", { class: "muted" }, fmtDate(t.updated_at))))));
   }
   fStudent.onchange = fStatus.onchange = load;
   main.replaceChildren(h("h2", {}, onlyReview ? "Na kontrolu" : "Všetky úlohy"),
-    onlyReview ? null : h("div", { class: "bar" }, fStudent, fStatus), table);
+    h("div", { class: "bar" }, onlyReview ? null : [fStudent, fStatus], delBtn), table);
   load();
 }
 
@@ -207,7 +224,7 @@ async function showTest(id) {
     h("div", { class: "actions", style: "margin:12px 0 0" },
       h("button", { class: "btn", onclick: () => { sessionStorage.setItem("sc-copy", JSON.stringify({ title: t.title, content: t.content, show_results: t.show_results })); location.hash = "#/new"; } }, "Kopírovať do novej úlohy"),
       h("button", { class: "btn danger", onclick: async () => {
-        if (!await confirmDialog(`Zmazať úlohu „${t.title}“ aj so všetkými odpoveďami?`, "Zmazať", "Nie")) return;
+        if (!await confirmDialog(`Zmazať úlohu „${t.title}“ aj so všetkým, čo k nej patrí (odpovede, kresby, kontroly, obrázky)? Nedá sa to vrátiť.`, "Zmazať", "Nie")) return;
         try { await api("/api/admin/tests/" + id, { method: "DELETE" }); toast("Zmazané"); location.hash = "#/all"; } catch (e) { fail(e); }
       } }, "Zmazať úlohu"))));
   $("#main").replaceChildren(...parts);
