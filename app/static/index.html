@@ -532,7 +532,12 @@ function openAnswer(seg, line, answers, done, anchor, opts = {}) {
     else if (mode === "draw") { close(); done(strokes.length ? { mode: "draw", strokes } : null); }
     else close();
   }
-  const ov = h("div", { class: anchor ? "overlay anchored" : "overlay", onclick: e => { if (e.target === ov) close(); } },
+  // A tap on the backdrop closes the panel, only when the finger also went down on it: Chrome sends the click of
+  // the tap that opened the panel after it, and that click hits the backdrop now covering the blank.
+  let downOnBackdrop = false;
+  const ov = h("div", { class: anchor ? "overlay anchored" : "overlay",
+    onpointerdown: e => { downOnBackdrop = e.target === ov; },
+    onclick: e => { if (e.target === ov && downOnBackdrop) close(); downOnBackdrop = false; } },
     h("div", { class: "panel" }, ctx, tabs, body,
       h("div", { class: "panel-actions" },
         h("button", { class: "btn danger", onclick: () => { close(); done(null); } }, "Vymazať odpoveď"),
