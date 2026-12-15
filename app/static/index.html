@@ -50,6 +50,8 @@
   .submitbar { position: sticky; bottom: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between;
     gap: 14px; margin: 22px -20px -20px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
     background: var(--bg); box-shadow: 0 -4px 14px rgba(15,22,40,.10); }
+  /* while the keyboard is open (focus in a text field) the bar would only take its space */
+  body.typing .submitbar { display: none; }
   .submitbar .progress { font-size: 20px; color: var(--muted); }
 </style>
 </head>
@@ -118,6 +120,10 @@ $("#back").onclick = () => go("#/");
 // The answers being written stay, they are saved in localStorage.
 $("#reload").onclick = () => location.reload();
 window.addEventListener("hashchange", route);
+const isTextField = el => !!el?.matches?.("input:not([type=checkbox]):not([type=radio]), textarea");
+document.addEventListener("focusin", e => document.body.classList.toggle("typing", isTextField(e.target)));
+document.addEventListener("focusout", () => setTimeout(() =>
+  document.body.classList.toggle("typing", isTextField(document.activeElement)), 0));
 start();
 
 async function start() {
