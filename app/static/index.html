@@ -46,6 +46,11 @@
     color: #fff; padding: 12px 24px; border-radius: 14px; font-size: 20px; box-shadow: 0 4px 16px rgba(0,0,0,.2);
     white-space: nowrap; }
   .waking[hidden] { display: none; }
+  /* Hotovo stays at the bottom of the screen also in a long task */
+  .submitbar { position: sticky; bottom: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; margin: 22px -20px -20px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+    background: var(--bg); box-shadow: 0 -4px 14px rgba(15,22,40,.10); }
+  .submitbar .progress { font-size: 20px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -286,8 +291,12 @@ function fillTest(test) {
   const draftKey = `draft-${id}-${test.attempt ? test.attempt.n : 0}`;
   const saved = localStorage.getItem(draftKey);
   const answers = saved ? JSON.parse(saved) : seedFromAttempt(test.attempt);
-  const save = () => localStorage.setItem(draftKey, JSON.stringify(answers));
   const fields = [], drawMeta = {};
+  const progress = h("span", { class: "progress" });
+  const showProgress = () => {
+    progress.textContent = `Vyplnené ${fields.filter(f => hasAnswer(answers[f])).length} z ${fields.length}`;
+  };
+  const save = () => { localStorage.setItem(draftKey, JSON.stringify(answers)); showProgress(); };
   const wrong = new Set(Object.entries(test.fields || {}).filter(([, s]) => s === "wrong" || s === "empty").map(([f]) => f));
   const notes = test.review?.notes || {};
 
@@ -343,7 +352,8 @@ function fillTest(test) {
     } catch (e) { submit.disabled = false; submit.textContent = "Hotovo ✓"; toast("Nepodarilo sa odoslať: " + e.message); }
   } }, "Hotovo ✓");
 
-  $("#main").replaceChildren(...[banner, sheet, h("div", { class: "actions" }, submit)].filter(Boolean));
+  showProgress();
+  $("#main").replaceChildren(...[banner, sheet, h("div", { class: "submitbar" }, progress, submit)].filter(Boolean));
   window.scrollTo(0, 0);
 }
 
