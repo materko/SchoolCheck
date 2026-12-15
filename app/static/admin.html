@@ -73,17 +73,41 @@ const sumText = c => c ? `✓ ${c.correct} ✗ ${c.wrong} ? ${c.manual} – ${c.
 function fail(e) { toast("Chyba: " + e.message); }
 
 window.addEventListener("hashchange", route);
-// The task lists reload on their own; route() stops it when another page opens.
-const LIST_REFRESH_MS = 15000;
-let listPoll = null;
-function stopListPoll() { if (listPoll) { clearInterval(listPoll.timer); document.removeEventListener("visibilitychange", listPoll.onVisible); listPoll = null; } }
+
+/* ------------------------------------------------------------ live updates
+   The server sends a line for every change of a test (Server-Sent Events).
+   The open task list then reloads; route() clears listReload when another page opens.
+   The stream is open only while the page is visible. */
+let listReload = null, liveES = null, liveRetry = 0, liveHellos = 0, liveTimer = 0;
+
+function onLive() { clearTimeout(liveTimer); liveTimer = setTimeout(() => listReload?.(), 300); }  // one reload for many deleted tests
+
+function startLive() {
+  if (liveES || document.visibilityState !== "visible") return;
+  const es = liveES = new EventSource("/api/admin/events");
+  es.onmessage = e => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.kind !== "hello") return onLive();
+    liveRetry = 0;
+    if (liveHellos++) onLive();  // after a reconnect a change may have been missed
+  };
+  // The browser reconnects by itself; after a closed stream (for example an expired sign-in) the page tries again.
+  es.onerror = () => {
+    if (es.readyState !== EventSource.CLOSED || liveES !== es) return;
+    liveES = null;
+    setTimeout(startLive, Math.min(60000, 2000 * 2 ** liveRetry++));
+  };
+}
+function stopLive() { liveES?.close(); liveES = null; }
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" ? startLive() : stopLive());
 (async () => {
   try { ME = await api("/api/admin/me"); $("#user").textContent = "👤 " + ME.user; } catch (e) { $("#main").textContent = e.message; return; }
   route();
+  startLive();
 })();
 
 function route() {
-  stopListPoll();
+  listReload = null;
   const hsh = location.hash || "#/";
   const nav = hsh.startsWith("#/t/") ? "" : hsh.startsWith("#/all") ? "all" : hsh.startsWith("#/new") ? "new"
     : hsh.startsWith("#/students") ? "students" : "review";
@@ -106,7 +130,10 @@ async function showTests(onlyReview) {
   const table = h("div");
   const picked = new Set();
   const delBtn = h("button", { class: "btn danger", disabled: true, onclick: deletePicked }, "Zmazať vybrané");
-  const paintDel = () => { delBtn.disabled = !picked.size; delBtn.textContent = picked.size ? `Zmazať vybrané (${picked.size})` : "Zmazať vybrané"; };
+  const paintDel = () => {
+    delBtn.disabled = !picked.size; delBtn.textContent = picked.size ? `Zmazať vybrané (${picked.size})` : "Zmazať vybrané";
+    if (!picked.size && stale) load(true);  // a change came while rows were picked
+  };
   // A click on the checkbox cell selects the row; it must not open the test.
   const stop = e => e.stopPropagation();
   async function deletePicked() {
@@ -115,7 +142,7 @@ async function showTests(onlyReview) {
     try { const r = await post("/api/admin/tests/delete", { ids: [...picked] }); toast(`Zmazané: ${r.deleted}`); } catch (e) { return fail(e); }
     load();
   }
-  let shown = null;
+  let shown = null, stale = false;
   async function load(silent = false) {
     const q = new URLSearchParams();
     if (onlyReview) q.set("status", "submitted");
@@ -123,8 +150,9 @@ async function showTests(onlyReview) {
     let data; try { data = await api("/api/admin/tests?" + q); } catch (e) { return silent ? undefined : fail(e); }
     // A silent reload keeps the table as it is when nothing changed or rows are picked for deleting.
     const sig = JSON.stringify(data.tests);
-    if (silent && (sig === shown || picked.size)) return;
-    shown = sig;
+    if (silent && sig === shown) { stale = false; return; }
+    if (silent && picked.size) { stale = true; return; }
+    shown = sig; stale = false;
     picked.clear(); paintDel();
     if (!data.tests.length) return table.replaceChildren(h("p", { class: "empty-state" }, onlyReview ? "Nič nečaká na kontrolu. 🙂" : "Žiadne úlohy."));
     const boxes = data.tests.map(t => h("input", { type: "checkbox", title: "vybrať", onclick: stop,
@@ -142,10 +170,7 @@ async function showTests(onlyReview) {
   main.replaceChildren(h("h2", {}, onlyReview ? "Na kontrolu" : "Všetky úlohy"),
     h("div", { class: "bar" }, onlyReview ? null : [fStudent, fStatus], delBtn), table);
   load();
-  stopListPoll();
-  const tick = () => { if (document.visibilityState === "visible" && table.isConnected) load(true); };
-  listPoll = { timer: setInterval(tick, LIST_REFRESH_MS), onVisible: tick };
-  document.addEventListener("visibilitychange", tick);
+  listReload = () => { if (table.isConnected) load(true); };
 }
 
 /* ------------------------------------------------------------ test detail and review */

@@ -1,5 +1,5 @@
 """
-- Hub sends a change of a test to the open tablets of the student (Server-Sent Events).
+- Hub sends a change of a test to the open tablets of the student and to the open admin pages (Server-Sent Events).
 - notify_submitted() sends a push message to the phone when a student hands in a test (for example ntfy).
 - store.listeners calls on_change() after every change; it can run in the event loop or in a thread.
 """
@@ -26,35 +26,35 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
 
 
 class Hub:
-    """Keeps one queue for every open tablet stream, grouped by student."""
+    """Keeps one queue for every open stream, grouped by key: a student id for tablets, ADMIN for the admin."""
 
     def __init__(self) -> None:
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.subs: dict[int, set[asyncio.Queue]] = {}
+        self.subs: dict[int | str, set[asyncio.Queue]] = {}
 
-    def subscribe(self, student_id: int) -> asyncio.Queue:
+    def subscribe(self, key: int | str) -> asyncio.Queue:
         self.loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        self.subs.setdefault(student_id, set()).add(q)
+        self.subs.setdefault(key, set()).add(q)
         return q
 
-    def unsubscribe(self, student_id: int, q: asyncio.Queue) -> None:
-        s = self.subs.get(student_id)
+    def unsubscribe(self, key: int | str, q: asyncio.Queue) -> None:
+        s = self.subs.get(key)
         if s:
             s.discard(q)
             if not s:
-                del self.subs[student_id]
+                del self.subs[key]
 
-    def publish(self, student_id: int, event: dict) -> None:
+    def publish(self, key: int | str, event: dict) -> None:
         loop = self.loop
-        if not loop or student_id not in self.subs:
+        if not loop or key not in self.subs:
             return
 
         def deliver() -> None:
-            for q in list(self.subs.get(student_id, ())):
+            for q in list(self.subs.get(key, ())):
                 try:
                     q.put_nowait(event)
-                except asyncio.QueueFull:  # a stuck tablet loses events; it reloads the list on reconnect
+                except asyncio.QueueFull:  # a stuck stream loses events; the page reloads on reconnect
                     pass
         try:
             running = asyncio.get_running_loop()
@@ -67,6 +67,8 @@ class Hub:
 
 
 hub = Hub()
+# key of the admin streams; they get the changes of all students
+ADMIN = "admin"
 
 
 def sse(event: dict) -> bytes:
@@ -103,6 +105,8 @@ def notify_submitted(test: dict) -> None:
 
 
 def on_change(kind: str, test: dict) -> None:
-    hub.publish(test["student_id"], {"kind": kind, "id": test["id"], "status": test.get("status")})
+    event = {"kind": kind, "id": test["id"], "status": test.get("status")}
+    hub.publish(test["student_id"], event)
+    hub.publish(ADMIN, {**event, "student_id": test["student_id"]})
     if kind == "submitted":
         notify_submitted(test)

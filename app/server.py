@@ -472,30 +472,40 @@ async def device_test(request: Request) -> Response:
     return JSONResponse(data)
 
 
-@route("/api/device/events", ["GET"], "device")
-async def device_events(request: Request) -> Response:
-    """A stream of changes for the tablet (text/event-stream). The tablet then reloads only what changed."""
-    student_id = request.state.device["student_id"]
-
+def event_stream(request: Request, key: int | str, allowed=lambda: True) -> Response:
+    """A stream of changes of tests (text/event-stream) for the hub key. allowed() is checked at every ping."""
     async def stream():
-        q = events.hub.subscribe(student_id)
+        q = events.hub.subscribe(key)
         try:
             yield events.sse({"kind": "hello", "version": APP_VERSION})
             while True:
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=EVENTS_PING)
                 except asyncio.TimeoutError:
-                    # an unpaired tablet loses the stream; a ping keeps proxies from closing it
-                    if await request.is_disconnected() or not device_of(request):
+                    # a ping keeps proxies from closing the stream
+                    if await request.is_disconnected() or not allowed():
                         return
                     yield b": ping\n\n"
                     continue
                 yield events.sse(ev)
         finally:
-            events.hub.unsubscribe(student_id, q)
+            events.hub.unsubscribe(key, q)
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@route("/api/device/events", ["GET"], "device")
+async def device_events(request: Request) -> Response:
+    """A stream of changes for the tablet. The tablet then reloads only what changed."""
+    # an unpaired tablet loses the stream
+    return event_stream(request, request.state.device["student_id"], lambda: device_of(request))
+
+
+@route("/api/admin/events", ["GET"], "admin")
+async def admin_events(request: Request) -> Response:
+    """A stream of changes of all tests for the admin page. The open task list then reloads."""
+    return event_stream(request, events.ADMIN)
 
 
 @route("/api/device/tests/{test_id:int}/submit", ["POST"], "device")
