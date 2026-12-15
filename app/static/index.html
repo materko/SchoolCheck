@@ -41,6 +41,11 @@
   .pair input { width: 100%; font-size: 56px; letter-spacing: 12px; text-align: center; padding: 12px;
     border: 3px solid var(--line); border-radius: 16px; margin: 12px 0; font-weight: 700; color: var(--pen); }
   .pair input.name { font-size: 26px; letter-spacing: normal; font-weight: 400; }
+  /* shown while the server starts (Sablier starts the container at the first request) */
+  .waking { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 25; background: var(--ink);
+    color: #fff; padding: 12px 24px; border-radius: 14px; font-size: 20px; box-shadow: 0 4px 16px rgba(0,0,0,.2);
+    white-space: nowrap; }
+  .waking[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -51,6 +56,7 @@
   <button id="reload" title="Obnoviť">⟳</button>
 </header>
 <main id="main"></main>
+<div id="waking" class="waking" hidden>⏳ Spúšťam server, chvíľku počkaj…</div>
 <script src="/static/common.js"></script>
 <script>
 "use strict";
@@ -60,8 +66,31 @@ let listTimer = null;
 let navId = 0;  // incremented on every navigation; an older async render is not drawn
 let view = "";  // list | fill | result: what the screen shows now
 
+// The server sleeps when nobody uses it; the first request starts it, which takes a few seconds.
+// A slow request shows a note, and a request that does not get through is tried again for about 45 s.
+// A POST is tried again only when the proxy answers 502/503/504: then it did not reach the app.
+const RETRY_STATUS = [502, 503, 504], RETRIES = 12;
+let waitingFor = 0;
+function waking(on) { waitingFor += on ? 1 : -1; $("#waking").hidden = waitingFor <= 0; }
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
+  const get = !opts.method || opts.method === "GET";
+  let r, shown = false;
+  const show = () => { if (!shown) { shown = true; waking(true); } };
+  const timer = setTimeout(show, 800);
+  try {
+    for (let i = 0; ; i++) {
+      try {
+        r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
+        if (!RETRY_STATUS.includes(r.status) || i >= RETRIES) break;
+      } catch (e) {
+        if (!get || i >= RETRIES) throw e;
+      }
+      show();
+      await sleep(Math.min(5000, 500 * 2 ** i));
+    }
+  } finally { clearTimeout(timer); if (shown) waking(false); }
   if (r.status === 401) { unpaired(); throw new Error("unpaired"); }
   if (!r.ok) { let msg = ""; try { msg = (await r.json()).error; } catch {} throw new Error(msg || "HTTP " + r.status); }
   return r;

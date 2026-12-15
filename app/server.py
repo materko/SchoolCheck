@@ -693,7 +693,8 @@ def main() -> None:
     if events.NOTIFY_URL:
         log.info("Notifikácie o odovzdaní idú na NOTIFY_URL.")
     app = mcp.streamable_http_app()
-    uvicorn.run(Guard(app), host="0.0.0.0", port=PORT, log_level="info")
+    # The tablet keeps a stream open; without a limit uvicorn waits for it at stop and Docker kills it.
+    uvicorn.run(Guard(app), host="0.0.0.0", port=PORT, log_level="info", timeout_graceful_shutdown=3)
 
 
 if __name__ == "__main__":
