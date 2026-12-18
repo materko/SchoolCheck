@@ -89,7 +89,7 @@ async def main():
         async with ClientSession(r, w) as s:
             await s.initialize()
             tools = {t.name for t in (await s.list_tools()).tools}
-            assert {"list_students", "create_test", "get_results", "review_test", "upload_image"} <= tools, tools
+            assert {"list_students", "create_test", "get_results", "review_test", "upload_image", "get_mistakes"} <= tools, tools
             call = lambda name, args: s.call_tool(name, args)
 
             text = (await call("list_students", {})).content[0].text
@@ -159,6 +159,16 @@ async def main():
 
             listing = (await call("list_tests", {"student": "Žiak A"})).content[0].text
             assert "approved" in listing and "pokusy 2" in listing, listing
+
+            # mistake statistics: m{*i|y}lý was wrong in attempt 1 and right in attempt 2; locked fields do not count
+            mistakes = (await call("get_mistakes", {"student": "Žiak A"})).content[0].text
+            assert "milý | zle 1× z 2 | napísal: mylý | teraz už dobre" in mistakes, mistakes
+            assert not any(line.startswith("byt") for line in mistakes.splitlines()), mistakes
+            only_open = (await call("get_mistakes", {"student": "Žiak A", "only_open": True})).content[0].text
+            assert "nič, čo by mal naposledy zle" in only_open, only_open
+            sid = next(s["id"] for s in ok("GET", "/api/admin/students", headers=ADMIN)["students"] if s["name"] == "Žiak A")
+            rows = ok("GET", f"/api/admin/students/{sid}/mistakes", headers=ADMIN)["mistakes"]
+            assert [(r["item"], r["wrong"], r["seen"], r["last_ok"]) for r in rows] == [("milý", 1, 2, True)], rows
 
     detail = ok("GET", f"/api/admin/tests/{test_id}", headers=ADMIN)
     assert len(detail["attempts"]) == 2 and detail["attempts"][0]["review"]["decision"] == "returned"

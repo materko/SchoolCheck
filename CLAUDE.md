@@ -31,4 +31,5 @@
 - Odpoveď písaná prstom a odpoveď z veľkej plochy majú stav `manual`. Server ich neopraví sám.
 - Pred `create_test` skontroluj správnosť každej odpovede v kľúči. Pri vybraných slovách skontroluj aj dĺžne (ý/í).
 - Pri `returned` sa políčka so stavom `correct` zamknú: tablet ich ukáže zelené a žiak ich nezmení. Server pri ďalšom pokuse vezme starú odpoveď a dá stav `correct` (`grading.locked`). Netreba ich kontrolovať znova.
+- Pred opakovacou úlohou zavolaj `get_mistakes` (štatistika chýb zo všetkých pokusov, aj prvých pokusov schválených úloh). Slová, ktoré mal žiak zle, daj znova v nových vetách. V admine je to stránka Chyby.
 - Po `get_results` pozri obrázky, zhodnoť ich a zavolaj `review_test`. Políčka `manual` označ v `marks`. Pri `returned` napíš žiakovi krátku radu do `notes`.

@@ -132,6 +132,33 @@ def upload_image(source: str) -> str:
 
 
 @mcp.tool()
+def get_mistakes(student: str, only_open: bool = False) -> str:
+    """Vráti štatistiku chýb žiaka zo všetkých úloh a pokusov (aj z prvých pokusov schválených úloh).
+
+    Použi ju pred opakovacou úlohou: chybné slová daj žiakovi znova, v nových vetách.
+    Riadok = slovo (alebo vybrané slovo, alebo riadok príkladu) | koľkokrát zle z koľkých | čo žiak napísal |
+    či naposledy zle alebo už dobre | v ktorých úlohách.
+    only_open: True = iba to, čo mal naposledy zle (ešte to nevie).
+    Počítajú sa iba políčka s výsledkom (správne/nesprávne, aj podľa kontroly); nevyplnené a neskontrolované nie.
+    """
+    try:
+        s = _student_or_error(student)
+    except store.StoreError as e:
+        return f"Chyba: {e}"
+    rows = [r for r in store.mistakes(s["id"]) if not (only_open and r["last_ok"])]
+    if not rows:
+        return f"{s['name']}: žiadne chyby." if not only_open else f"{s['name']}: nič, čo by mal naposledy zle."
+    out = [f"Chyby žiaka {s['name']} ({len(rows)} položiek, najprv to, čo mal naposledy zle):"]
+    for r in rows:
+        given = ", ".join(r["given"]) or "-"
+        tests = ", ".join(f"#{t['id']}" for t in r["tests"])
+        out.append(f"{r['item']} | zle {r['wrong']}× z {r['seen']} | napísal: {given} | "
+                   f"{'teraz už dobre' if r['last_ok'] else 'naposledy zle'}, posledná chyba {fmt_time(r['last_wrong'])} | "
+                   f"úlohy {tests} | {r['context']}")
+    return "\n".join(out)
+
+
+@mcp.tool()
 def list_tests(student: str = "", status: str = "") -> str:
     """Vypíše úlohy, najnovšie zmenené prvé.
 
@@ -587,6 +614,14 @@ async def admin_student(request: Request) -> Response:
     body = await read_json(request)
     return JSONResponse(store.update_student(
         sid, name=body.get("name"), archived=body.get("archived") if "archived" in body else None))
+
+
+@route("/api/admin/students/{student_id:int}/mistakes", ["GET"], "admin")
+async def admin_mistakes(request: Request) -> Response:
+    sid = request.path_params["student_id"]
+    if not store.get_student(sid):
+        return json_error("žiak neexistuje", 404)
+    return JSONResponse({"mistakes": store.mistakes(sid)})
 
 
 @route("/api/admin/students/{student_id:int}/pair", ["POST"], "admin")

@@ -52,6 +52,7 @@
   <b>SchoolCheck</b>
   <a href="#/" data-nav="review">Na kontrolu</a>
   <a href="#/all" data-nav="all">Všetky úlohy</a>
+  <a href="#/mistakes" data-nav="mistakes">Chyby</a>
   <a href="#/new" data-nav="new">Nová úloha</a>
   <a href="#/students" data-nav="students">Žiaci a tablety</a>
   <a href="#/settings" data-nav="settings">Nastavenia</a>
@@ -63,6 +64,7 @@
 "use strict";
 const STATUS_SK = { assigned: "čaká na žiaka", submitted: "na kontrolu", returned: "vrátené", approved: "schválené" };
 let ME = null;
+let lastList = "#/";  // the list the admin came from; a review goes back to it
 
 async function api(path, opts = {}) {
   let r;
@@ -127,12 +129,15 @@ function route() {
   listReload = null;
   const hsh = location.hash || "#/";
   const nav = hsh.startsWith("#/t/") ? "" : hsh.startsWith("#/all") ? "all" : hsh.startsWith("#/new") ? "new"
+    : hsh.startsWith("#/mistakes") ? "mistakes"
     : hsh.startsWith("#/students") ? "students" : hsh.startsWith("#/settings") ? "settings" : "review";
   document.querySelectorAll("header a").forEach(a => a.classList.toggle("on", a.dataset.nav === nav));
   const m = hsh.match(/^#\/t\/(\d+)/);
   if (m) return showTest(+m[1]);
+  if (nav === "review" || nav === "all" || nav === "mistakes") lastList = hsh;
   if (nav === "all") return showTests(false);
   if (nav === "new") return showNew();
+  if (nav === "mistakes") return showMistakes();
   if (nav === "students") return showStudents();
   if (nav === "settings") return showSettings();
   return showTests(true);
@@ -256,7 +261,8 @@ async function showTest(id) {
     const send = async decision => {
       try {
         await post(`/api/admin/tests/${id}/review`, { decision, feedback: fb.value, marks });
-        toast(decision === "approved" ? "Schválené ✓" : "Vrátené na prepracovanie"); showTest(id);
+        // back to the list the admin came from (the next test to check is there)
+        toast(decision === "approved" ? "Schválené ✓" : "Vrátené na prepracovanie"); location.hash = lastList;
       } catch (e) { fail(e); }
     };
     parts.push(h("div", { class: "box" },
@@ -288,6 +294,44 @@ async function showTest(id) {
         try { await api("/api/admin/tests/" + id, { method: "DELETE" }); toast("Zmazané"); location.hash = "#/all"; } catch (e) { fail(e); }
       } }, "Zmazať úlohu"))));
   $("#main").replaceChildren(...parts);
+}
+
+/* ------------------------------------------------------------ mistakes
+   What a pupil got wrong over all tests and attempts, to prepare a repetition (Claude reads the same with get_mistakes).
+   The student and the filter stay in the address: #/mistakes/<student id>[/open] */
+async function showMistakes() {
+  const [, , sidPart, openPart] = (location.hash.slice(1)).split("/");
+  let students = [];
+  try { students = (await api("/api/admin/students")).students.filter(s => !s.archived); } catch (e) { return fail(e); }
+  if (!students.length) return $("#main").replaceChildren(h("h2", {}, "Chyby"), h("p", { class: "empty-state" }, "Zatiaľ žiadny žiak."));
+  const sid = students.some(s => String(s.id) === sidPart) ? +sidPart : students[0].id;
+  const go = (id, open) => { location.hash = `#/mistakes/${id}${open ? "/open" : ""}`; };
+  const pick = h("select", { onchange: () => go(pick.value, onlyOpen.checked) },
+    students.map(s => h("option", { value: s.id }, s.name)));
+  pick.value = sid;
+  const onlyOpen = h("input", { type: "checkbox", id: "only-open", onchange: () => go(pick.value, onlyOpen.checked) });
+  onlyOpen.checked = openPart === "open";
+  const body = h("div", {}, h("p", { class: "muted" }, "Načítavam…"));
+  $("#main").replaceChildren(h("h2", {}, "Chyby"),
+    h("div", { class: "bar" }, pick, h("label", {}, onlyOpen, " iba to, čo mal naposledy zle")), body);
+  let rows; try { rows = (await api(`/api/admin/students/${sid}/mistakes`)).mistakes; } catch (e) { return fail(e); }
+  if (onlyOpen.checked) rows = rows.filter(r => !r.last_ok);
+  if (!rows.length) return body.replaceChildren(h("p", { class: "empty-state" }, onlyOpen.checked ? "Všetko, čo mal zle, už vie. 🙂" : "Žiadne chyby. 🙂"));
+  const open = rows.filter(r => !r.last_ok).length;
+  const copy = h("button", { class: "btn", onclick: () => copyText(rows.map(r => r.item).join(", ")) }, "Kopírovať slová");
+  body.replaceChildren(
+    h("div", { class: "bar" }, h("span", { class: "muted" },
+      `${rows.length} položiek, z toho ${open} mal naposledy zle. Počítajú sa všetky pokusy, aj prvé pokusy schválených úloh.`), copy),
+    h("table", {},
+      h("tr", {}, ["Slovo / príklad", "Zle", "Napísal", "Teraz", "Posledná chyba", "Úlohy", "Kde"].map(x => h("th", {}, x))),
+      rows.map(r => h("tr", {},
+        h("td", {}, h("b", {}, r.item)),
+        h("td", { title: "koľkokrát zle z koľkých" }, `${r.wrong}× z ${r.seen}`),
+        h("td", {}, r.given.join(", ") || "-"),
+        h("td", {}, h("span", { class: "pill " + (r.last_ok ? "approved" : "returned") }, r.last_ok ? "už vie" : "ešte nie")),
+        h("td", { class: "muted" }, fmtDate(r.last_wrong)),
+        h("td", {}, r.tests.map((t, i) => [i ? ", " : "", h("a", { href: "#/t/" + t.id, title: t.title }, "#" + t.id)])),
+        h("td", { class: "muted" }, r.context)))));
 }
 
 /* ------------------------------------------------------------ new test */

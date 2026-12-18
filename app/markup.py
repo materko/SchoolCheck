@@ -190,6 +190,71 @@ def grade(key: dict, answers: dict, locked: list | None = None) -> dict:
     }
 
 
+def _is_letter(ch: str) -> bool:
+    return ch.isalpha()
+
+
+def field_items(lines: list[dict], key: dict, answers: dict | None = None) -> dict:
+    """Return {field_id: {"item": str, "context": str, "given": str | None}} for the mistake statistics.
+
+    item: what the field tests. A blank inside a word gives the whole word with the right answer
+      (zabr{í|*ý}zganý -> "zabrýzganý"); a choice of whole words gives the right word; any other blank
+      gives the line with the right answers ("3 · 4 = 12"); a [[...]] field gives its label.
+    context: the line with the right answers.
+    given: the same item with the pupil's answer instead of the right one (None when there is no answer).
+    """
+    answers = answers or {}
+    out: dict[str, dict] = {}
+
+    def right(fid: str) -> str:
+        k = key.get(fid) or {}
+        return k["answers"][0] if k.get("answers") else "___"
+
+    def value(fid: str) -> str | None:
+        a = answers.get(fid) or {}
+        if a.get("mode") == "draw":
+            return "(kresba)"
+        v = (a.get("value") or "").strip()
+        return v or None
+
+    for line in lines:
+        parts: list[str] = []
+        spans: dict[str, tuple[int, int]] = {}
+        pos = 0
+        for seg in line["segments"]:
+            if seg["t"] == "text":
+                text = seg["text"]
+            elif seg["t"] == "blank":
+                text = right(seg["id"])
+                spans[seg["id"]] = (pos, pos + len(text))
+            elif seg["t"] == "draw":
+                out[seg["id"]] = {"item": seg["label"] or "plocha na písanie", "context": seg["label"],
+                                  "given": value(seg["id"])}
+                text = ""
+            else:
+                text = ""
+            parts.append(text)
+            pos += len(text)
+        filled = "".join(parts)
+        context = filled.strip()
+        for fid, (s, e) in spans.items():
+            ws, we = s, e
+            while ws > 0 and _is_letter(filled[ws - 1]):
+                ws -= 1
+            while we < len(filled) and _is_letter(filled[we]):
+                we += 1
+            given = value(fid)
+            if (ws < s or we > e) and key[fid]["answers"]:
+                item = filled[ws:we]
+                given = filled[ws:s] + given + filled[e:we] if given and given != "(kresba)" else given
+            elif key[fid]["kind"] == "choice" and key[fid]["answers"]:
+                item = right(fid)
+            else:
+                item = context
+            out[fid] = {"item": item, "context": context, "given": given}
+    return out
+
+
 def effective(fields: dict, marks: dict | None) -> dict:
     """Return the field statuses after the review marks.
 

@@ -512,6 +512,50 @@ def drawings(attempt_id: int) -> dict[str, bytes]:
             "SELECT field_id, png FROM drawings WHERE attempt_id = ?", (attempt_id,))}
 
 
+def mistakes(student_id: int) -> list[dict]:
+    """Return what the pupil got wrong, over all attempts of all tests (first attempts too), most wrong first.
+
+    One row per item (a word, a chosen word or a line, see markup.field_items), case ignored:
+      {"item", "wrong", "seen", "given": [wrong answers], "last_wrong", "last_ok": bool (the latest
+       answer was right), "context": a line where it was wrong, "tests": [{"id", "title"}]}
+    Only fields with a result count: correct or wrong, also by the review marks. Empty and unchecked fields
+    do not count, nor locked fields (a copy of the right answer from the attempt before).
+    """
+    with closing(db()) as conn:
+        tests = conn.execute("SELECT id, title, content FROM tests WHERE student_id = ? ORDER BY id",
+                             (student_id,)).fetchall()
+        rows: dict[str, dict] = {}
+        for t in tests:
+            lines, key = markup.parse(t["content"])
+            for r in conn.execute("SELECT * FROM attempts WHERE test_id = ? ORDER BY n", (t["id"],)).fetchall():
+                a = _attempt(r, conn)
+                locked = set(a["grading"].get("locked") or [])
+                items = markup.field_items(lines, key, a["answers"])
+                for fid, status in a["fields"].items():
+                    if fid in locked or status not in ("correct", "wrong") or fid not in items:
+                        continue
+                    it = items[fid]
+                    row = rows.setdefault(it["item"].lower(), {
+                        "item": it["item"], "wrong": 0, "seen": 0, "given": [], "last_wrong": None,
+                        "last_at": 0.0, "last_ok": True, "context": "", "tests": []})
+                    row["seen"] += 1
+                    if a["submitted_at"] >= row["last_at"]:
+                        row["last_at"], row["last_ok"], row["item"] = a["submitted_at"], status == "correct", it["item"]
+                    if status == "wrong":
+                        row["wrong"] += 1
+                        if it["given"] and it["given"] not in row["given"]:
+                            row["given"].append(it["given"])
+                        row["last_wrong"] = max(row["last_wrong"] or 0, a["submitted_at"])
+                        row["context"] = it["context"]
+                        if not any(x["id"] == t["id"] for x in row["tests"]):
+                            row["tests"].append({"id": t["id"], "title": t["title"]})
+    out = [r for r in rows.values() if r["wrong"]]
+    for r in out:
+        del r["last_at"]
+    out.sort(key=lambda r: (r["last_ok"], -r["wrong"], -(r["last_wrong"] or 0)))
+    return out
+
+
 def review(test_id: int, decision: str, feedback: str, marks: dict, reviewer: str) -> dict:
     """Review the latest attempt. decision: approved = OK, returned = rework."""
     if decision not in ("approved", "returned"):
